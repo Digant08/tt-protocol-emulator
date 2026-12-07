@@ -23,34 +23,34 @@ project:
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "HOST_SCK"
+  ui[1]: "HOST_MOSI"
+  ui[2]: "HOST_CS_N"
+  ui[3]: "RUN_EN"
+  ui[4]: "PROTO_IN0"
+  ui[5]: "PROTO_IN1"
+  ui[6]: "PROTO_IN2"
+  ui[7]: "PROTO_IN3"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "HOST_MISO"
+  uo[1]: "TX_FULL"
+  uo[2]: "RX_VALID"
+  uo[3]: "BUSY"
+  uo[4]: "PROTO_OUT0"
+  uo[5]: "PROTO_OUT1"
+  uo[6]: "PROTO_OUT2"
+  uo[7]: "PROTO_OUT3"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "PROTO_IO0"
+  uio[1]: "PROTO_IO1"
+  uio[2]: "PROTO_IO2"
+  uio[3]: "PROTO_IO3"
+  uio[4]: "PROTO_IO4"
+  uio[5]: "PROTO_IO5"
+  uio[6]: "PROTO_IO6"
+  uio[7]: "PROTO_IO7"
 
 # Do not change!
 yaml_version: 6
