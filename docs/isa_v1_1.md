@@ -109,3 +109,38 @@ The assembler writes `prog.hex` and `prog.cfg.json` (`side_cfg` to load with SPI
    (no XOR/ADD) means CRC will cost many instructions. Revisit after baseline protocols work in RTL.
 4. IMEM as flops vs SRAM macro: decide from synthesis area.
 5. Host SPI wire format is not yet specified (byte counts, bit order, address padding, value returned when popping an empty RX FIFO, status byte packing). Define before writing the SPI host RTL.
+
+## 8. Host interface (SPI wire format)
+
+### General rules
+
+* SPI mode 0, MSB first. Chip samples `HOST_MOSI` on `HOST_SCK` rising edge and changes `HOST_MISO` on falling edge.
+* One `HOST_CS_N`-low period = one command; the first byte is the command byte. `HOST_CS_N` going high ends the transaction and resets the command parser.
+* A command takes effect only after **all** its bytes have arrived. If `HOST_CS_N` rises early, the command is cancelled and nothing changes.
+* Unknown command bytes (not `0x01..0x05`) are ignored; `HOST_MISO` stays `0` until `HOST_CS_N` rises. Bytes beyond a command's length are ignored.
+* `HOST_MISO` is `0` whenever it is not carrying data (plain push-pull output, no tri-state).
+* **Design target:** `HOST_SCK <= clk/8` (7.5 MHz at 60 MHz), because `HOST_SCK`, `HOST_MOSI`, and `HOST_CS_N` pass through 2-FF synchronizers and edges are detected in the chip `clk` domain. Real limit to be confirmed after RTL exists.
+
+### Reset and `soft_reset` rules
+
+* **Config reset values (`rst_n == 0`):** `CLK_DIV = 0`, `ctrl = 0`, `od_mask = 0`, `side_cfg = 0`.
+* **`ctrl[7]` `soft_reset` scope:** Clears sequencer state (`PC`, `X`, `Y`, `OSR`, `ISR`, both FIFOs, delay and bit counters, prescaler, and pin values/`uio_oe` back to reset values: `uio_oe = 0`, `IO0..7` = `1`, `POUT = 0`) while keeping `IMEM`, config registers (`CLK_DIV`, `jmp_pin_sel`, `od_mask`, `side_cfg`), and input synchronizers.
+
+### Command table
+
+(`MOSI` = host to chip, `MISO` = chip to host, `x` = don't care)
+
+* **`0x01` Write IMEM (4 bytes):** `[cmd][xx + addr[5:0]][word[15:8]][word[7:0]]`.
+  Write happens at the last bit of byte 4. Silently ignored if `RUN_EN = 1`. `addr[7:6]` ignored (addresses wrap at 64).
+* **`0x02` Push TX (2 bytes):** `[cmd][data]`.
+  Dropped if TX FIFO is full.
+* **`0x03` Pop RX (2 bytes):** `[cmd][MOSI x, MISO = data]`.
+  Snapshot of RX FIFO front is taken at the end of the command byte. If empty at that moment, `MISO` returns `0x00` and nothing is removed. If not empty, the byte is removed only after the host has clocked all 8 data bits (aborted read loses no data). Host distinguishes "empty" from "real zero" via the `RX_VALID` pin or the status command (`0x05`).
+* **`0x04` Config (6 bytes):** `[cmd][CLK_DIV[15:8]][CLK_DIV[7:0]][ctrl][od_mask][side_cfg]`.
+  Applied atomically at the last bit of byte 6. `ctrl[3:0]` = `jmp_pin_sel`, `ctrl[7]` = `soft_reset` (self-clearing), `ctrl[6:4]` reserved (send `0`). Allowed any time; recommended while `RUN_EN = 0`. `side_cfg` layout is unchanged from earlier in this spec (`side_cfg[1:0]` = width `N`, `side_cfg[7:4]` = `side_base`).
+* **`0x05` Status (3 bytes):** `[cmd][MOSI x, MISO = flags][MOSI x, MISO = PC byte]`.
+  One snapshot at the end of the command byte so both bytes are consistent. `flags`: bit 0 `BUSY`, bit 1 `RX_FULL`, bit 2 `RX_VALID`, bit 3 `TX_FULL`, bit 4 `TX_EMPTY`, `bits[7:5] = 0`. `PC byte`: `00 + PC[5:0]`. `PC` is a moment-ago snapshot, for debugging. Note: `BUSY` currently mirrors `RUN_EN`.
+
+### Worked example
+
+Reading one RX byte: host drops `HOST_CS_N`, clocks 16 bits sending `0x03` then any byte; chip answers `0x00` then the data byte (or `0x00` if empty); host raises `HOST_CS_N`.
