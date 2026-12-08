@@ -54,9 +54,16 @@ module tb_unit ();
   reg         seq_imem_we = 1'b0;
   reg  [5:0]  seq_imem_waddr = 6'd0;
   reg  [15:0] seq_imem_wdata = 16'd0;
-  reg  [7:0]  seq_tx_data = 8'd0;
-  reg         seq_tx_empty = 1'b1;
-  reg         seq_rx_full = 1'b0;
+  reg         seq_host_tx_wr_en = 1'b0;
+  reg  [7:0]  seq_host_tx_wr_data = 8'd0;
+  reg         seq_host_rx_rd_en = 1'b0;
+
+  wire [7:0]  seq_tx_data;
+  wire        seq_tx_full;
+  wire        seq_tx_empty;
+  wire        seq_rx_full;
+  wire        seq_rx_empty;
+  wire [7:0]  seq_rx_rd_data;
 
   wire        seq_tick;
   wire [11:0] seq_pin_synced;
@@ -148,6 +155,30 @@ module tb_unit ();
       .wdata(seq_imem_wdata),
       .raddr(seq_pc),
       .rdata(seq_instr)
+  );
+
+  fifo8x8 u_seq_tx_fifo (
+      .clk    (clk),
+      .rst_n  (seq_rst_n),
+      .clr    (seq_soft_reset),
+      .wr_en  (seq_host_tx_wr_en),
+      .wr_data(seq_host_tx_wr_data),
+      .rd_en  (seq_tx_pop),
+      .rd_data(seq_tx_data),
+      .full   (seq_tx_full),
+      .empty  (seq_tx_empty)
+  );
+
+  fifo8x8 u_seq_rx_fifo (
+      .clk    (clk),
+      .rst_n  (seq_rst_n),
+      .clr    (seq_soft_reset),
+      .wr_en  (seq_rx_push),
+      .wr_data(seq_rx_data),
+      .rd_en  (seq_host_rx_rd_en),
+      .rd_data(seq_rx_rd_data),
+      .full   (seq_rx_full),
+      .empty  (seq_rx_empty)
   );
 
   seq u_seq (

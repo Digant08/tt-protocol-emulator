@@ -182,6 +182,7 @@ Audited [model/emulator.py](../model/emulator.py), [docs/isa_v1_1.md](isa_v1_1.m
 
 ## Stage 2 — `OUT` and `IN` (Opcodes `001`, `010`)
 
+* **Commit:** `49cf429d12a29da76b338961570782590c9e1b1c` (`rtl: sequencer stage 2 (OUT, IN) with model comparison`)
 * **Files updated:** `src/seq.v`, `test/unit/test_seq.py`
 * **Gate results:**
   * `verilator --lint-only -Wall -y src src/seq.v`: **0 warnings**
@@ -193,3 +194,17 @@ Audited [model/emulator.py](../model/emulator.py), [docs/isa_v1_1.md](isa_v1_1.m
   3. `test_seq_stage2_sideset_per_bit_and_soft_reset` — Multi-bit `OUT`/`IN` with `delay > 0` confirming `1+delay` ticks per bit, side-set applied on every bit evaluation (winning conflicts), `PC` advancing only on last bit, and `soft_reset` mid-`OUT` clearing `bit_idx`.
   4. `test_seq_stage2_random_model_comparison` — `3 × 3000` clocks of random `{SET, OUT, IN, NOP(111)}` compared every clock against `Emulator` (`pc`, `io_val`, `io_oe`, `pout`, `x`, `y`, `osr`, `isr`, `bit_idx`, `delay_left`).
 * **Inconsistencies noted:** None in RTL vs. model. Because `MOV pull` is not yet implemented in Stage 2, the Stage 2 `OUT` tests initialize/refill `OSR` directly between clock edges (`dbg_osr` and `emu.osr`) at idle boundaries; Stage 3 will drive `OSR` via `TX FIFO` + `MOV pull`.
+
+## Stage 3 — Full ISA (`WAIT`, `JMPA`, `MOV`, `JMPB`, FIFOs, `NOP 111`)
+
+* **Files updated:** `src/seq.v`, `test/unit/tb_unit.v`, `test/unit/test_seq.py`
+* **Gate results:**
+  * `verilator --lint-only -Wall -y src src/seq.v`: **0 warnings**
+  * `make -B` in `test/unit/`: **`TESTS=42 PASS=42 FAIL=0 SKIP=0`** (38 previous + 4 Stage 3 tests; full-ISA random comparison seeds `0x51a9e300`..`0x51a9e313`, 20 × 3,000 = 60,000 clocks)
+  * `tabbypy3 -m pytest tests_py -q`: **`31 passed in 0.03s`**
+* **Tests added (`test/unit/test_seq.py`):**
+  1. `test_seq_stage3_jumps_all_conditions` — `JMPA` (`always`, `x--`, `y--` with `0/1/5/255` & `0->255` wrap, `txe` empty vs non-empty) and `JMPB` (`pin`, `npin`, `xnz`, `xz`) across `jmp_pin_sel` `0..11` and `12, 15` (always reads `0`), plus delay/side-set on jump.
+  2. `test_seq_stage3_wait_and_stalls_with_sideset` — `WAIT 0/1` on `IO`/`PIN` and `12..15` with changing pins, verifying side-set applies on every stall tick, post-wait `delay` executes once satisfied, and `soft_reset` exits a `WAIT` stall cleanly.
+  3. `test_seq_stage3_mov_and_fifo_stalls` — `MOV x/y` immediate (`0..63`), `MOV pull`/`push` stalling while TX empty / RX full with side-set active, same-clock host RX pop on full RX FIFO (verifying `push` stalls on `rx_full==1` and succeeds on the next clock; popped 0th byte `0x7F` reflects 2-FF `sync2` `0->1` latency on `IO0`), and `soft_reset` mid-stall clearing FIFOs & sequencer.
+  4. `test_seq_stage3_full_random_model_comparison` — `20 × 3000` (`60,000`) clocks across all 8 opcodes `0..7`, random 64-word programs, `clk_div` `0..4`, `side_cfg`, `od_mask`, `jmp_pin_sel` `0..15`, `run_en`, `pin_raw`, simultaneous host TX push / RX pop, and occasional `soft_reset`, checking all RTL state, FIFOs, and flags against `Emulator` every single clock.
+* **Inconsistencies noted:** None in RTL vs. model. Note on cocotb/Icarus teardown: clearing single-cycle host pulses (`seq_host_tx_wr_en`, `seq_host_rx_rd_en`, `seq_soft_reset`) at `FallingEdge` must be flushed with `await ReadWrite()` in `step_system`, otherwise returning at the end of a test leaves a pending `cbReadWriteSynch` callback that fires after `Py_Finalize()` in Icarus `vvp`.

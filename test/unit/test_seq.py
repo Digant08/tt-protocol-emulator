@@ -7,7 +7,7 @@ import sys
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+from cocotb.triggers import FallingEdge, ReadOnly, ReadWrite, RisingEdge
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if ROOT not in sys.path:
@@ -48,9 +48,9 @@ async def init_and_reset_seq(dut, clk_div=0, side_cfg=0, od_mask=0, jmp_pin_sel=
     dut.seq_imem_we.value = 0
     dut.seq_imem_waddr.value = 0
     dut.seq_imem_wdata.value = 0
-    dut.seq_tx_data.value = 0
-    dut.seq_tx_empty.value = 1
-    dut.seq_rx_full.value = 0
+    dut.seq_host_tx_wr_en.value = 0
+    dut.seq_host_tx_wr_data.value = 0
+    dut.seq_host_rx_rd_en.value = 0
 
     for _ in range(3):
         await RisingEdge(dut.clk)
@@ -528,3 +528,317 @@ async def test_seq_stage2_random_model_comparison(dut):
             emu.step(io_in=pin_raw & 0xFF, pin_in=(pin_raw >> 8) & 0xF)
             await step_rtl(dut)
             assert_matches_model(dut, emu, f"stage2 seed={seed:#x} cyc={cyc}", full_dbg=True)
+
+
+# --------------------------------------------------------------------- Stage 3
+async def step_system(dut, emu, run_en=1, pin_raw=0, tx_wr=0, tx_byte=0, rx_rd=0,
+                      soft_rst=0, clk_div=0, jmp_pin_sel=0, od_mask=0, side_cfg=0):
+    """Advance one clock in both RTL (with wired TX/RX FIFOs) and Emulator; compare all state."""
+    dut.seq_run_en.value = run_en
+    dut.seq_pin_raw.value = pin_raw
+    dut.seq_host_tx_wr_en.value = tx_wr
+    dut.seq_host_tx_wr_data.value = tx_byte
+    dut.seq_host_rx_rd_en.value = rx_rd
+    dut.seq_soft_reset.value = soft_rst
+
+    await ReadOnly()
+    pre_rx_data = int(dut.seq_rx_rd_data.value)
+    was_tx_full = (len(emu.tx) == 8)
+    was_rx_empty = (len(emu.rx) == 0)
+
+    if soft_rst:
+        # On soft_reset clock: sync2 still shifts pin_raw, then core/FIFOs reset
+        emu.run_en = False
+        emu.step(io_in=pin_raw & 0xFF, pin_in=(pin_raw >> 8) & 0xF)
+        emu.write_config(clk_div, 0x80 | jmp_pin_sel, od_mask, side_cfg)
+        mod_popped = None
+    else:
+        emu.run_en = bool(run_en)
+        emu.step(io_in=pin_raw & 0xFF, pin_in=(pin_raw >> 8) & 0xF)
+        if tx_wr and not was_tx_full:
+            emu.tx_push(tx_byte)
+        mod_popped = emu.rx_pop() if (rx_rd and not was_rx_empty) else None
+
+    await RisingEdge(dut.clk)
+    await FallingEdge(dut.clk)
+    dut.seq_host_tx_wr_en.value = 0
+    dut.seq_host_rx_rd_en.value = 0
+    dut.seq_soft_reset.value = 0
+    await ReadWrite()
+
+    if rx_rd and not soft_rst:
+        exp_pop = 0x00 if mod_popped is None else mod_popped
+        assert pre_rx_data == exp_pop, (
+            f"popped RX mismatch: rtl={pre_rx_data:#x} != model={exp_pop:#x}"
+        )
+
+    assert_matches_model(dut, emu, "step_system", full_dbg=True)
+    st = emu.status()
+    assert int(dut.seq_tx_full.value) == st["tx_full"], "tx_full mismatch"
+    assert int(dut.seq_tx_empty.value) == st["tx_empty"], "tx_empty mismatch"
+    assert int(dut.seq_rx_full.value) == st["rx_full"], "rx_full mismatch"
+    assert int(dut.seq_rx_empty.value) == (1 - st["rx_valid"]), "rx_empty mismatch"
+    return mod_popped
+
+
+@cocotb.test()
+async def test_seq_stage3_jumps_all_conditions(dut):
+    """Test all JMPA (always, x--, y--, txe) and JMPB (pin, npin, xnz, xz) conditions."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    # Part A: JMPA x-- with counts 0, 1, 5 and wrap 0->255; y-- with 0, 1, 5, 255
+    prog = assemble("""
+        mov x, 0
+    lx0: jmp x--, lx0        ; x==0 -> not taken, x wraps to 255
+        mov x, 1
+    lx1: jmp x--, lx1        ; x==1 -> taken once (x=0), then falls through (x=255)
+        mov x, 5
+    lx5: jmp x--, lx5        ; spins 5 times, falls through with x=255
+        pull                 ; load 255 from TX FIFO -> OSR -> Y
+        out y, 8, msb
+    ly255: jmp y--, ly255    ; spins 255 times, falls through with y=255
+        mov y, 1
+    ly1: jmp y--, ly1        ; taken once, falls through with y=255
+    chk_txe:
+        jmp txe, txe_taken
+        set IO0, 0
+        jmp always, done
+    txe_taken:
+        set IO1, 0
+    done:
+        jmp always, done
+    """)
+    emu = Emulator(trace=False)
+    await init_and_reset_seq(dut, clk_div=0)
+    await load_imem_both(dut, emu, prog.words)
+    emu.write_config(clk_div=0, ctrl=0, od_mask=0, side_cfg=0)
+
+    # Push 255 for Y=255 test, plus a second byte later to test txe not-taken
+    await step_system(dut, emu, run_en=0, tx_wr=1, tx_byte=255)
+    for cyc in range(300):
+        await step_system(dut, emu, run_en=1)
+    assert (int(dut.seq_io_val.value) & 0x03) == 0x01  # txe_taken ran (IO1=0, IO0=1)
+
+    # Now verify txe NOT taken when TX FIFO is non-empty
+    await step_system(dut, emu, run_en=0, soft_rst=1)
+    await step_system(dut, emu, run_en=0, tx_wr=1, tx_byte=5)
+    await step_system(dut, emu, run_en=0, tx_wr=1, tx_byte=99)  # leaves 99 in TX at chk_txe
+    for cyc in range(35):
+        await step_system(dut, emu, run_en=1)
+    assert (int(dut.seq_io_val.value) & 0x03) == 0x02  # IO0=0 (txe not taken)
+
+    # Part B: JMPB (pin, npin, xnz, xz) across jmp_pin_sel 0..11 and 12..15 (reads 0)
+    prog_b = assemble("""
+        mov x, 0
+        jmp xz, is_z         ; taken when x==0
+        set IO0, 0
+    is_z:
+        mov x, 1
+        jmp xnz, is_nz       ; taken when x!=0
+        set IO1, 0
+    is_nz:
+        jmp pin, pin_hi      ; depends on jmp_pin_sel
+        set IO2, 0
+    pin_hi:
+        jmp npin, pin_lo
+        set IO3, 0
+    pin_lo:
+        jmp always, pin_lo 1 ; side-set/delay check on jump
+    """)
+    for sel in list(range(12)) + [12, 15]:
+        for pin_level in (0, 1):
+            emu = Emulator(trace=False)
+            await init_and_reset_seq(dut, clk_div=0, jmp_pin_sel=sel)
+            await load_imem_both(dut, emu, prog_b.words)
+            emu.write_config(clk_div=0, ctrl=sel, od_mask=0, side_cfg=0)
+            pin_raw = (pin_level << sel) if sel < 12 else 0xFFF  # ids 12..15 read 0 even if all 1s
+            for cyc in range(15):
+                await step_system(dut, emu, run_en=1, pin_raw=pin_raw, jmp_pin_sel=sel)
+            # sel 12..15 always read 0 -> IO2=0 (pin_hi skipped), IO3=1 (pin_lo taken)
+            exp_pin_val = pin_level if sel < 12 else 0
+            if exp_pin_val:
+                assert (int(dut.seq_io_val.value) & 0x0C) == 0x04  # IO2=1, IO3=0
+            else:
+                assert (int(dut.seq_io_val.value) & 0x0C) == 0x08  # IO2=0, IO3=1
+
+
+@cocotb.test()
+async def test_seq_stage3_wait_and_stalls_with_sideset(dut):
+    """WAIT 0/1 on IO/PIN/12..15 with changing pins, side-set on stall ticks, and soft_reset."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    prog = assemble("""
+        .side_set 1 0
+        wait 1, PIN2 side 1 2   ; stalls with IO0=1 until PIN2==1, then 2-tick delay
+        wait 0, IO4  side 0 1   ; stalls with IO0=0 until IO4==0, then 1-tick delay
+        set IO7, 0
+    end: jmp always, end
+    """)
+    emu = Emulator(trace=False)
+    await init_and_reset_seq(dut, clk_div=1, side_cfg=prog.side_cfg)
+    await load_imem_both(dut, emu, prog.words)
+    emu.write_config(clk_div=1, ctrl=0, od_mask=0, side_cfg=prog.side_cfg)
+
+    rng = random.Random(0x4A1757A1)
+    for cyc in range(40):
+        # PIN2 is bit 10 of 12-bit pin_raw; IO4 is bit 4
+        pin_raw = (1 << 4) if cyc < 8 else rng.randrange(0, 1 << 12)
+        if cyc >= 12 and cyc < 20:
+            pin_raw |= (1 << 10)  # drive PIN2 high so first wait completes
+        if cyc >= 22:
+            pin_raw &= ~(1 << 4)  # drive IO4 low so second wait completes
+        await step_system(dut, emu, run_en=1, pin_raw=pin_raw, clk_div=1, side_cfg=prog.side_cfg)
+
+    # Verify soft_reset during a WAIT stall (wait 1, pin15 stalls forever with side 1)
+    stall_prog = [(3 << 13) | (0b1_1_000 << 8) | (1 << 7) | 15]
+    emu = Emulator(trace=False)
+    await init_and_reset_seq(dut, clk_div=0, side_cfg=prog.side_cfg)
+    await load_imem_both(dut, emu, stall_prog)
+    emu.write_config(clk_div=0, ctrl=0, od_mask=0, side_cfg=prog.side_cfg)
+    for _ in range(5):
+        await step_system(dut, emu, run_en=1, pin_raw=0xFFF, side_cfg=prog.side_cfg)
+    assert int(dut.seq_pc.value) == 0 and (int(dut.seq_io_val.value) & 1) == 1
+    await step_system(dut, emu, run_en=1, pin_raw=0xFFF, soft_rst=1, side_cfg=prog.side_cfg)
+    assert read_rtl_state(dut) == (0, 0xFF, 0x00, 0x0)
+
+
+@cocotb.test()
+async def test_seq_stage3_mov_and_fifo_stalls(dut):
+    """MOV X/Y/pull/push stalls, same-clock host pop on full RX FIFO, soft_reset on stall."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    prog = assemble("""
+        .side_set 1 0
+        mov x, 63
+        mov y, 42
+        pull side 1             ; stalls while TX empty, side-set sets IO0=1
+        out y, 8, msb           ; Y <= pulled byte
+        in  PIN0, 8, msb        ; ISR <= 8 samples of PIN0
+        push side 0             ; stalls while RX full
+    done: jmp always, done
+    """)
+    emu = Emulator(trace=False)
+    await init_and_reset_seq(dut, clk_div=0, side_cfg=prog.side_cfg)
+    await load_imem_both(dut, emu, prog.words)
+    emu.write_config(clk_div=0, ctrl=0, od_mask=0, side_cfg=prog.side_cfg)
+
+    # Pre-fill RX FIFO with 8 bytes via a quick loader program? Instead run 8 quick pushes first!
+    # First test pull stall -> host push -> complete
+    for _ in range(4):
+        await step_system(dut, emu, run_en=1, pin_raw=(1 << 8), side_cfg=prog.side_cfg)
+    assert int(dut.seq_pc.value) == 2 and int(dut.seq_x.value) == 63 and int(dut.seq_y.value) == 42
+
+    # Push TX byte while stalled -> completes on next clock (1 pull + 8 out + 8 in + 1 push = 18 clocks)
+    await step_system(dut, emu, run_en=1, tx_wr=1, tx_byte=0x5B, pin_raw=(1 << 8),
+                      side_cfg=prog.side_cfg)
+    for _ in range(20):
+        await step_system(dut, emu, run_en=1, pin_raw=(1 << 8), side_cfg=prog.side_cfg)
+    assert int(dut.seq_y.value) == 0x5B
+    assert await step_system(dut, emu, run_en=1, rx_rd=1, side_cfg=prog.side_cfg) == 0xFF
+
+    # Now specifically test push stalling when RX FIFO is full, WITH host pop on SAME clock!
+    fill_prog = assemble("""
+        mov x, 8
+    lp: in IO0, 8, msb
+        push
+        jmp always, lp
+    """)
+    emu = Emulator(trace=False)
+    await init_and_reset_seq(dut, clk_div=0)
+    await load_imem_both(dut, emu, fill_prog.words)
+    emu.write_config(clk_div=0, ctrl=0, od_mask=0, side_cfg=0)
+
+    # Run until RX FIFO is completely full (8 entries) and pc is stalled at pc=2 (push)
+    for _ in range(100):
+        await step_system(dut, emu, run_en=1, pin_raw=0x01)
+        if int(dut.seq_rx_full.value) == 1 and int(dut.seq_pc.value) == 2:
+            break
+    assert int(dut.seq_rx_full.value) == 1 and int(dut.seq_pc.value) == 2
+    saved_isr = int(dut.seq_isr.value)
+
+    # Same-clock host RX pop while push tries to run on full RX FIFO:
+    # rx_full==1 is seen on this clock -> push MUST stall (pc stays 2, isr unchanged), pop succeeds
+    popped = await step_system(dut, emu, run_en=1, rx_rd=1, pin_raw=0x01)
+    # First sampled byte starts while sync2 transitions 0->1 -> 0b0111_1111 = 0x7F
+    assert popped == 0x7F
+    assert int(dut.seq_pc.value) == 2 and int(dut.seq_isr.value) == saved_isr
+    assert int(dut.seq_rx_full.value) == 0
+
+    # Next clock sees rx_full==0 -> push completes, isr clears to 0, pc advances to 3
+    await step_system(dut, emu, run_en=1, pin_raw=0x01)
+    assert int(dut.seq_pc.value) == 3 and int(dut.seq_isr.value) == 0
+    assert int(dut.seq_rx_full.value) == 1
+
+    # soft_reset while stalled on pull clears FIFOs & sequencer
+    pull_stall = assemble("pull\nj: jmp always, j").words
+    emu = Emulator(trace=False)
+    await init_and_reset_seq(dut, clk_div=0)
+    await load_imem_both(dut, emu, pull_stall)
+    emu.write_config(clk_div=0, ctrl=0, od_mask=0, side_cfg=0)
+    await step_system(dut, emu, run_en=1)
+    assert int(dut.seq_pc.value) == 0
+    await step_system(dut, emu, run_en=1, soft_rst=1)
+    assert read_rtl_state(dut) == (0, 0xFF, 0x00, 0x0)
+
+
+@cocotb.test()
+async def test_seq_stage3_full_random_model_comparison(dut):
+    """20 seeds x 3000 clocks: full-ISA random programs, host FIFOs, sync inputs, soft_reset."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    base_seed = 0x51A9E300
+    for s_idx in range(20):
+        seed = base_seed + s_idx
+        dut._log.info(f"Stage 3 random comparison seed = {seed:#x}")
+        print(f"Stage 3 random comparison seed = {seed:#x}")
+        rng = random.Random(seed)
+
+        clk_div = rng.randint(0, 4)
+        side_n = rng.randint(0, 3)
+        side_base = rng.randint(0, 15)
+        side_cfg = (side_base << 4) | side_n
+        od_mask = rng.randrange(0, 256)
+        jmp_pin_sel = rng.randint(0, 15)
+
+        words = []
+        for _ in range(64):
+            op = rng.randint(0, 7)
+            field = rng.randrange(0, 32)
+            opr = rng.randrange(0, 256)
+            words.append((op << 13) | (field << 8) | opr)
+
+        emu = Emulator(trace=False)
+        await init_and_reset_seq(
+            dut,
+            clk_div=clk_div,
+            side_cfg=side_cfg,
+            od_mask=od_mask,
+            jmp_pin_sel=jmp_pin_sel,
+        )
+        await load_imem_both(dut, emu, words)
+        emu.write_config(
+            clk_div=clk_div, ctrl=jmp_pin_sel, od_mask=od_mask, side_cfg=side_cfg
+        )
+
+        for cyc in range(3000):
+            en = 0 if rng.random() < 0.10 else 1
+            pin_raw = rng.randrange(0, 1 << 12)
+            tx_wr = 1 if rng.random() < 0.25 else 0
+            tx_byte = rng.randrange(0, 256)
+            rx_rd = 1 if rng.random() < 0.25 else 0
+            soft_rst = 1 if rng.random() < 0.002 else 0
+
+            await step_system(
+                dut,
+                emu,
+                run_en=en,
+                pin_raw=pin_raw,
+                tx_wr=tx_wr,
+                tx_byte=tx_byte,
+                rx_rd=rx_rd,
+                soft_rst=soft_rst,
+                clk_div=clk_div,
+                jmp_pin_sel=jmp_pin_sel,
+                od_mask=od_mask,
+                side_cfg=side_cfg,
+            )
