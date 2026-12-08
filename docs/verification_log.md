@@ -77,6 +77,28 @@ AI use: code drafted with AI assistance, reviewed and tested by the author.
 | `test_decode_spot_checks` | PASS | Hand-computed spot checks (2 instructions per `side_n` in `0..3`) match all 7 outputs |
 | `test_decode_against_assembler` | PASS | Words assembled via `tools/asm.py` (`.side_set 2 4`) decode back to exact `side_n`, `side_base`, `side_en`, `side_val`, and `delay` |
 
+## 2026-12-08 — `model/host_spi.py` (Host SPI wire model)
+
+* **Module verified:** `model/host_spi.py` (`HostSPI` byte-level reference model of `docs/isa_v1_1.md` §8; future Verilog host SPI interface will be verified against it)
+* **IMEM NOP fill word:** `0xE000` (opcode `111`, reserved NOP; verified in `Emulator` as a 1-tick no-op with zero pin/side-set side effects)
+* **How run:** `/home/digant/oss-cad-suite/bin/tabbypy3 -m pytest tests_py -q` (`31 passed in 0.02s`: 18 in `test_golden.py` + 13 in `test_host_spi.py`)
+
+| Test (`tests_py/test_host_spi.py`) | Result | What it proves |
+| :--- | :--- | :--- |
+| `test_happy_paths` | PASS | Commands `0x01`..`0x05` happy paths update `imem`, `tx`, `rx`, config registers, and `status()` |
+| `test_imem_write_gated_by_run_en` | PASS | `0x01` Write IMEM is ignored when `run_en=True` and writes when `run_en=False` |
+| `test_imem_address_masking` | PASS | Address wraps via `addr & 0x3F` (`0x45 -> slot 5`, `0x3F -> slot 63`) |
+| `test_tx_push_full_dropped` | PASS | 9th `0x02` Push TX on a full 8-entry TX FIFO is silently dropped |
+| `test_pop_rx_empty_vs_stored_zero` | PASS | Empty `0x03` returns `0x00` with `RX_VALID=0`; real `0x00` stored in RX FIFO is popped with `RX_VALID=1 -> 0` |
+| `test_status_flag_bits_and_pc` | PASS | Exact `0x05` flag bit layout (`bit0..4`: `BUSY`, `RX_FULL`, `RX_VALID`, `TX_FULL`, `TX_EMPTY`), `pc & 0x3F`, and truncated status reads |
+| `test_unknown_commands_ignored` | PASS | Unknown commands (`0x00`, `0x06`, `0xFF`) return all-zero MISO and leave chip state unchanged |
+| `test_truncated_transfers_change_nothing` | PASS | Truncated `0x01` (1–3 bytes), `0x02` (1 byte), `0x03` (1 byte), and `0x04` (1–5 bytes) modify nothing |
+| `test_extra_bytes_ignored` | PASS | Trailing bytes beyond command length are ignored with `0x00` on MISO |
+| `test_config_soft_reset_and_reserved_ctrl` | PASS | `ctrl=0x85` triggers `soft_reset` keeping IMEM/config; `ctrl=0x75` masks `ctrl[6:4]` to `0x05` without reset |
+| `test_miso_zero_on_non_data_bytes` | PASS | MISO is `0x00` on command bytes and all non-data bytes |
+| `test_load_program_fills_nop_and_validates` | PASS | `load_program` fills unused slots with `0xE000` and refuses `> 64` words or `run_en=True` |
+| `test_uart_tx_end_to_end_via_host_spi` | PASS | `programs/uart_tx.asm` loaded and driven via `HostSPI` produces exact `decode_uart` waveforms for all 4 timing pairs |
+
 ## Integration rules to remember
 
 * Reset and `soft_reset` take priority over `tick` in the sequencer.
