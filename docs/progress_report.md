@@ -165,6 +165,7 @@ Audited [model/emulator.py](../model/emulator.py), [docs/isa_v1_1.md](isa_v1_1.m
 
 ## Stage 1 — `SET`, Delay, Side-Set, and `PC`
 
+* **Commit:** `130fd7720904033bc48f0e197329ed00ed90e6fd` (`rtl: sequencer stage 1 (SET, delay, side-set) with model comparison`)
 * **Files added/updated:** `src/seq.v`, `test/unit/Makefile`, `test/unit/tb_unit.v`, `test/unit/test_seq.py`, `docs/isa_v1_1.md`
 * **Gate results:**
   * `verilator --lint-only -Wall -y src src/seq.v`: **0 warnings**
@@ -178,3 +179,17 @@ Audited [model/emulator.py](../model/emulator.py), [docs/isa_v1_1.md](isa_v1_1.m
   5. `test_seq_stage1_pc_wrap` — `PC` wraps `63 -> 0`.
   6. `test_seq_stage1_random_model_comparison` — `3 × 3000` clocks of random `{SET, NOP(111)}`, `side_cfg`, `od_mask`, `clk_div` `0..4`, `run_en` toggles compared cycle-for-cycle against `Emulator` (`pc`, `io_val`, `io_oe`, `pout`, and composed `io_out`/`io_oe`).
 * **Inconsistencies noted:** None in RTL vs. model. (`tools/asm.py` forbids `.side_set 2 11` because `BASE + N > 12`, so the pin `>= 12` overflow test drives raw `side_cfg=0xB2` directly as a host SPI write would.)
+
+## Stage 2 — `OUT` and `IN` (Opcodes `001`, `010`)
+
+* **Files updated:** `src/seq.v`, `test/unit/test_seq.py`
+* **Gate results:**
+  * `verilator --lint-only -Wall -y src src/seq.v`: **0 warnings**
+  * `make -B` in `test/unit/`: **`TESTS=38 PASS=38 FAIL=0 SKIP=0`** (34 previous + 4 Stage 2 tests; random comparison seeds `0x51a9e201`, `0x51a9e202`, `0x51a9e203`, 3,000 clocks each)
+  * `tabbypy3 -m pytest tests_py -q`: **`31 passed in 0.02s`**
+* **Tests added (`test/unit/test_seq.py`):**
+  1. `test_seq_stage2_out_all_dests_counts_dirs` — `OUT` across all destinations `0..15` (`0..7` IO, `8..11` POUT, `12`/`15` NULL, `13` X, `14` Y), counts `1..8`, `lsb`/`msb`, delays `0..3`, and `out x,1,lsb` -> `0x80` / `out y,1,msb` -> `0x01` (clearing pre-existing `X`/`Y` at `bit_idx==0`).
+  2. `test_seq_stage2_in_all_srcs_counts_dirs` — `IN` across all sources `0..15` (`12..15` reading `0`), counts `1..8`, `lsb`/`msb`, delays `0..3`, random `pin_in`, and consecutive short `IN`s proving `ISR` does not clear before shifting.
+  3. `test_seq_stage2_sideset_per_bit_and_soft_reset` — Multi-bit `OUT`/`IN` with `delay > 0` confirming `1+delay` ticks per bit, side-set applied on every bit evaluation (winning conflicts), `PC` advancing only on last bit, and `soft_reset` mid-`OUT` clearing `bit_idx`.
+  4. `test_seq_stage2_random_model_comparison` — `3 × 3000` clocks of random `{SET, OUT, IN, NOP(111)}` compared every clock against `Emulator` (`pc`, `io_val`, `io_oe`, `pout`, `x`, `y`, `osr`, `isr`, `bit_idx`, `delay_left`).
+* **Inconsistencies noted:** None in RTL vs. model. Because `MOV pull` is not yet implemented in Stage 2, the Stage 2 `OUT` tests initialize/refill `OSR` directly between clock edges (`dbg_osr` and `emu.osr`) at idle boundaries; Stage 3 will drive `OSR` via `TX FIFO` + `MOV pull`.

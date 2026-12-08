@@ -5,8 +5,9 @@
 
 // Protocol emulator sequencer (ISA v1.1).
 // Built and verified incrementally against model/emulator.py:
-//   Stage 1: SET (000), delay, side-set, PC wrap, soft_reset, run_en gating;
-//            opcodes 001..111 currently execute as 1-tick NOPs.
+//   Stage 1: SET (000), delay, side-set, PC wrap, soft_reset, run_en gating.
+//   Stage 2: OUT (001) and IN (010) with bit_idx counter, X, Y, OSR, ISR;
+//            opcodes 011..111 currently execute as 1-tick NOPs.
 module seq (
     input  wire        clk,
     input  wire        rst_n,
@@ -38,6 +39,11 @@ module seq (
     output wire        dbg_stalled
 );
     localparam [2:0] OP_SET = 3'b000;
+    localparam [2:0] OP_OUT = 3'b001;
+    localparam [2:0] OP_IN  = 3'b010;
+
+    localparam [3:0] DEST_X = 4'd13;
+    localparam [3:0] DEST_Y = 4'd14;
 
     wire [2:0] opcode;
     wire [7:0] operand;
@@ -59,10 +65,17 @@ module seq (
         .side_n   (side_n)
     );
 
+    // SET fields
     wire       set_tgt = operand[7];
     wire       set_val = operand[6];
     wire [3:0] set_pid = operand[3:0];
 
+    // OUT/IN fields
+    wire [3:0] shift_pid = operand[7:4];
+    wire       shift_msb = operand[3];
+    wire [2:0] shift_nm1 = operand[2:0];
+
+    // 5-bit side-set pin indices prevent 4-bit wrap (e.g., 15+1 wrapping to 0)
     wire [4:0] sb0 = {1'b0, side_base};
     wire [4:0] sb1 = {1'b0, side_base} + 5'd1;
     wire [4:0] sb2 = {1'b0, side_base} + 5'd2;
@@ -71,7 +84,16 @@ module seq (
     reg [7:0] next_io_val;
     reg [7:0] next_io_oe;
     reg [3:0] next_pout;
+    reg [7:0] next_x;
+    reg [7:0] next_y;
+    reg [7:0] next_osr;
+    reg [7:0] next_isr;
+    reg [2:0] next_bit_idx;
     reg [4:0] next_delay_left;
+
+    reg       out_bit;
+    reg       in_bit;
+    reg [7:0] shift_base;
 
     assign tx_pop      = 1'b0;
     assign rx_push     = 1'b0;
@@ -83,28 +105,87 @@ module seq (
         next_io_val     = io_val;
         next_io_oe      = io_oe;
         next_pout       = pout;
+        next_x          = dbg_x;
+        next_y          = dbg_y;
+        next_osr        = dbg_osr;
+        next_isr        = dbg_isr;
+        next_bit_idx    = dbg_bit_idx;
         next_delay_left = dbg_delay_left;
+
+        out_bit    = 1'b0;
+        in_bit     = 1'b0;
+        shift_base = 8'd0;
 
         if (run_en && tick) begin
             if (dbg_delay_left != 5'd0) begin
                 next_delay_left = dbg_delay_left - 5'd1;
             end else begin
-                // Main instruction effect (Stage 1: SET only; others act as 1-tick NOP)
-                if (opcode == OP_SET) begin
-                    if (!set_tgt) begin
-                        if (set_pid < 4'd8) begin
-                            next_io_val[set_pid[2:0]] = set_val;
-                        end else if (set_pid < 4'd12) begin
-                            next_pout[set_pid[1:0]] = set_val;
+                case (opcode)
+                    OP_SET: begin
+                        if (!set_tgt) begin
+                            if (set_pid < 4'd8) begin
+                                next_io_val[set_pid[2:0]] = set_val;
+                            end else if (set_pid < 4'd12) begin
+                                next_pout[set_pid[1:0]] = set_val;
+                            end
+                        end else begin
+                            if ((set_pid < 4'd8) && !od_mask[set_pid[2:0]]) begin
+                                next_io_oe[set_pid[2:0]] = set_val;
+                            end
                         end
-                    end else begin
-                        if ((set_pid < 4'd8) && !od_mask[set_pid[2:0]]) begin
-                            next_io_oe[set_pid[2:0]] = set_val;
+                        next_pc = pc + 6'd1;
+                    end
+
+                    OP_OUT: begin
+                        if (shift_msb) begin
+                            out_bit  = dbg_osr[7];
+                            next_osr = {dbg_osr[6:0], 1'b0};
+                        end else begin
+                            out_bit  = dbg_osr[0];
+                            next_osr = {1'b0, dbg_osr[7:1]};
+                        end
+
+                        if (shift_pid == DEST_X) begin
+                            shift_base = (dbg_bit_idx == 3'd0) ? 8'd0 : dbg_x;
+                            next_x     = shift_msb ? {shift_base[6:0], out_bit}
+                                                   : {out_bit, shift_base[7:1]};
+                        end else if (shift_pid == DEST_Y) begin
+                            shift_base = (dbg_bit_idx == 3'd0) ? 8'd0 : dbg_y;
+                            next_y     = shift_msb ? {shift_base[6:0], out_bit}
+                                                   : {out_bit, shift_base[7:1]};
+                        end else if (shift_pid < 4'd8) begin
+                            next_io_val[shift_pid[2:0]] = out_bit;
+                        end else if (shift_pid < 4'd12) begin
+                            next_pout[shift_pid[1:0]] = out_bit;
+                        end
+
+                        if (dbg_bit_idx == shift_nm1) begin
+                            next_bit_idx = 3'd0;
+                            next_pc      = pc + 6'd1;
+                        end else begin
+                            next_bit_idx = dbg_bit_idx + 3'd1;
                         end
                     end
-                end
 
-                // Side-set applied after main effect so it wins on pin conflict
+                    OP_IN: begin
+                        in_bit   = (shift_pid < 4'd12) ? pin_in[shift_pid] : 1'b0;
+                        next_isr = shift_msb ? {dbg_isr[6:0], in_bit}
+                                             : {in_bit, dbg_isr[7:1]};
+
+                        if (dbg_bit_idx == shift_nm1) begin
+                            next_bit_idx = 3'd0;
+                            next_pc      = pc + 6'd1;
+                        end else begin
+                            next_bit_idx = dbg_bit_idx + 3'd1;
+                        end
+                    end
+
+                    default: begin
+                        next_pc = pc + 6'd1;
+                    end
+                endcase
+
+                // Side-set applied on every evaluation (including every OUT/IN bit)
                 if (side_en) begin
                     if (side_n >= 2'd1) begin
                         if (sb0 < 5'd8)
@@ -126,7 +207,6 @@ module seq (
                     end
                 end
 
-                next_pc         = pc + 6'd1;
                 next_delay_left = delay;
             end
         end
@@ -149,11 +229,15 @@ module seq (
             io_val         <= next_io_val;
             io_oe          <= next_io_oe;
             pout           <= next_pout;
+            dbg_x          <= next_x;
+            dbg_y          <= next_y;
+            dbg_osr        <= next_osr;
+            dbg_isr        <= next_isr;
+            dbg_bit_idx    <= next_bit_idx;
             dbg_delay_left <= next_delay_left;
         end
     end
 
-    // Unused inputs in Stage 1 (consumed in Stages 2 & 3)
-    wire _unused_stage1 = &{jmp_pin_sel, pin_in, tx_data, tx_empty, rx_full,
-                            operand[5:4], 1'b0};
+    // Unused inputs in Stage 2 (consumed in Stage 3)
+    wire _unused_stage2 = &{jmp_pin_sel, tx_data, tx_empty, rx_full, 1'b0};
 endmodule
