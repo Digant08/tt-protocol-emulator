@@ -14,6 +14,13 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from model.emulator import Emulator  # noqa: E402
+from tests_py.test_golden import (  # noqa: E402
+    I2cSlave,
+    SpiSlave,
+    bit,
+    decode_uart,
+    read as read_prog,
+)
 from tools.asm import assemble  # noqa: E402
 
 NOP_WORD = 0xE000
@@ -92,14 +99,23 @@ def read_rtl_state(dut):
     )
 
 
+def read_composed_io(dut, od_mask=None):
+    """Return open-drain composed (io_out, io_oe, pout) from raw RTL sequencer outputs."""
+    od = int(dut.seq_od_mask.value) if od_mask is None else od_mask
+    io_val = int(dut.seq_io_val.value)
+    io_oe = int(dut.seq_io_oe.value)
+    pout = int(dut.seq_pout.value)
+    comp_out = io_val & (~od & 0xFF)
+    comp_oe = ((io_oe & (~od & 0xFF)) | ((~io_val & 0xFF) & od)) & 0xFF
+    return (comp_out, comp_oe, pout)
+
+
 def assert_matches_model(dut, emu, ctx="", full_dbg=False):
     rtl = read_rtl_state(dut)
     mod = (emu.pc, emu.pin_val, emu.oe, emu.pout)
     assert rtl == mod, f"{ctx}: RTL(pc,io_val,io_oe,pout)={rtl} != model={mod}"
     # Also verify open-drain composed io_out/io_oe match Emulator properties
-    od = int(dut.seq_od_mask.value)
-    rtl_io_out = rtl[1] & (~od & 0xFF)
-    rtl_io_oe = ((rtl[2] & (~od & 0xFF)) | ((~rtl[1] & 0xFF) & od)) & 0xFF
+    rtl_io_out, rtl_io_oe, _ = read_composed_io(dut)
     assert (rtl_io_out, rtl_io_oe) == (emu.io_out, emu.io_oe), (
         f"{ctx}: composed OD mismatch"
     )
@@ -842,3 +858,185 @@ async def test_seq_stage3_full_random_model_comparison(dut):
                 od_mask=od_mask,
                 side_cfg=side_cfg,
             )
+
+
+# --------------------------------------------------------------------- Stage 4
+@cocotb.test()
+async def test_seq_stage4_uart_tx(dut):
+    """Run programs/uart_tx.asm on RTL vs Emulator; check every clock and bit-exact waveform."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    payload = [0xA5, 0x00, 0xFF, 0x3C]
+    for clk_div, d in ((0, 3), (3, 3), (1, 7), (5, 1)):
+        B = (d + 1) * (clk_div + 1)
+        prog = assemble(read_prog("uart_tx.asm"), defines={"D": d})
+
+        emu = Emulator(trace=True)
+        await init_and_reset_seq(dut, clk_div=clk_div, side_cfg=prog.side_cfg)
+        await load_imem_both(dut, emu, prog.words)
+        emu.write_config(clk_div=clk_div, ctrl=0, od_mask=0, side_cfg=prog.side_cfg)
+
+        for b in payload:
+            await step_system(
+                dut,
+                emu,
+                run_en=0,
+                tx_wr=1,
+                tx_byte=b,
+                clk_div=clk_div,
+                side_cfg=prog.side_cfg,
+            )
+
+        rtl_trace = []
+        for _ in range(60 * B):
+            await step_system(
+                dut,
+                emu,
+                run_en=1,
+                clk_div=clk_div,
+                side_cfg=prog.side_cfg,
+            )
+            rtl_trace.append(read_composed_io(dut, od_mask=0))
+
+        assert rtl_trace == emu.trace[len(payload):], (clk_div, d)
+        assert decode_uart(rtl_trace, 0, B) == payload, (clk_div, d)
+        assert bit(rtl_trace, 0, -1) == 1
+
+
+@cocotb.test()
+async def test_seq_stage4_spi_master(dut):
+    """Run programs/spi_master.asm on RTL vs Emulator with loopback, fixed-reply slave, and duty check."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    async def run_spi_rtl(clk_div, h, slave, bytes_out, record_trace=False):
+        prog = assemble(read_prog("spi_master.asm"), defines={"H": h})
+        emu = Emulator(trace=False)
+        await init_and_reset_seq(dut, clk_div=clk_div, side_cfg=prog.side_cfg)
+        await load_imem_both(dut, emu, prog.words)
+        emu.write_config(clk_div=clk_div, ctrl=0, od_mask=0, side_cfg=prog.side_cfg)
+
+        for b in bytes_out:
+            await step_system(
+                dut,
+                emu,
+                run_en=0,
+                tx_wr=1,
+                tx_byte=b,
+                clk_div=clk_div,
+                side_cfg=prog.side_cfg,
+            )
+
+        got, results, trace = [], [], []
+        for _ in range(20000):
+            out, _, _ = read_composed_io(dut, od_mask=0)
+            assert out == emu.io_out
+            slave.update(out & 1, (out >> 1) & 1, (out >> 3) & 1)
+            if slave.cs_n == 1 and slave.rising == 8:
+                got.append(slave.rx)
+                slave.rising = 0
+            rx_rd = 1 if int(dut.seq_rx_empty.value) == 0 else 0
+            popped = await step_system(
+                dut,
+                emu,
+                run_en=1,
+                pin_raw=(slave.miso << 2),
+                rx_rd=rx_rd,
+                clk_div=clk_div,
+                side_cfg=prog.side_cfg,
+            )
+            if record_trace:
+                trace.append(read_composed_io(dut, od_mask=0))
+            if popped is not None:
+                results.append(popped)
+            if len(results) == len(bytes_out):
+                break
+        assert len(results) == len(bytes_out), (clk_div, h, len(results))
+        return got, results, trace
+
+    for clk_div, h in ((0, 1), (2, 1), (0, 3), (3, 0)):
+        got, res, _ = await run_spi_rtl(
+            clk_div, h, SpiSlave(loopback=True), [0x5A, 0xC3, 0x00, 0xFF]
+        )
+        assert got == res == [0x5A, 0xC3, 0x00, 0xFF], (clk_div, h, got, res)
+
+        got, res, _ = await run_spi_rtl(
+            clk_div, h, SpiSlave(reply=0xA7), [0x3C, 0x81]
+        )
+        assert got == [0x3C, 0x81] and res == [0xA7, 0xA7], (clk_div, h, got, res)
+
+    # Verify SCK idle low and H+2=3 clocks high for clk_div=0, H=1
+    got, res, t = await run_spi_rtl(0, 1, SpiSlave(loopback=True), [0x55], record_trace=True)
+    assert got == res == [0x55]
+    assert bit(t, 0, 3) == 0 and bit(t, 0, -1) == 0
+    highs, cur, start = [], bit(t, 0, 0), 0
+    for i in range(1, len(t)):
+        if bit(t, 0, i) != cur:
+            if cur:
+                highs.append(i - start)
+            cur, start = bit(t, 0, i), i
+    assert set(highs[:8]) == {3}, highs[:8]
+
+
+@cocotb.test()
+async def test_seq_stage4_i2c_write(dut):
+    """Run programs/i2c_write.asm on RTL vs Emulator for ACK and NACK with open-drain wired-AND."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    data = [0xA6, 0x3C]
+    od_mask = 0b11
+    for clk_div, q in ((0, 1), (2, 1), (1, 3)):
+        prog = assemble(read_prog("i2c_write.asm"), defines={"Q": q})
+        for ack in (True, False):
+            emu = Emulator(trace=False)
+            await init_and_reset_seq(
+                dut, clk_div=clk_div, od_mask=od_mask, side_cfg=prog.side_cfg
+            )
+            await load_imem_both(dut, emu, prog.words)
+            emu.write_config(
+                clk_div=clk_div, ctrl=0, od_mask=od_mask, side_cfg=prog.side_cfg
+            )
+
+            for b in data:
+                await step_system(
+                    dut,
+                    emu,
+                    run_en=0,
+                    tx_wr=1,
+                    tx_byte=b,
+                    clk_div=clk_div,
+                    od_mask=od_mask,
+                    side_cfg=prog.side_cfg,
+                )
+
+            sl = I2cSlave(ack=ack)
+            res = []
+            for _ in range(8000):
+                out, oe, _ = read_composed_io(dut, od_mask=od_mask)
+                assert (out, oe) == (emu.io_out, emu.io_oe)
+                # Raw seq_io_oe stays 0; composed oe comes from od_mask + ~seq_io_val
+                assert int(dut.seq_io_oe.value) == 0
+                sda_m = (out & 1) if (oe & 1) else 1
+                scl_m = ((out >> 1) & 1) if (oe & 2) else 1
+                sda = sda_m & (0 if sl.pull else 1)
+                sl.update(sda, scl_m)
+
+                rx_rd = 1 if int(dut.seq_rx_empty.value) == 0 else 0
+                popped = await step_system(
+                    dut,
+                    emu,
+                    run_en=1,
+                    pin_raw=(sda | (scl_m << 1)),
+                    rx_rd=rx_rd,
+                    clk_div=clk_div,
+                    od_mask=od_mask,
+                    side_cfg=prog.side_cfg,
+                )
+                if popped is not None:
+                    res.append(popped)
+                if len(res) == len(data):
+                    break
+
+            assert sl.bytes == data and sl.starts == 2 and sl.stops == 2, (
+                clk_div, q, ack, sl.bytes, sl.starts, sl.stops
+            )
+            assert res == [0 if ack else 1] * 2, (clk_div, q, ack, res)

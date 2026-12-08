@@ -197,6 +197,7 @@ Audited [model/emulator.py](../model/emulator.py), [docs/isa_v1_1.md](isa_v1_1.m
 
 ## Stage 3 — Full ISA (`WAIT`, `JMPA`, `MOV`, `JMPB`, FIFOs, `NOP 111`)
 
+* **Commit:** `8708127aef243ed1b69f5945b031ffa00d9bf60b` (`rtl: sequencer stage 3 (full ISA) with full random model comparison`)
 * **Files updated:** `src/seq.v`, `test/unit/tb_unit.v`, `test/unit/test_seq.py`
 * **Gate results:**
   * `verilator --lint-only -Wall -y src src/seq.v`: **0 warnings**
@@ -208,3 +209,16 @@ Audited [model/emulator.py](../model/emulator.py), [docs/isa_v1_1.md](isa_v1_1.m
   3. `test_seq_stage3_mov_and_fifo_stalls` — `MOV x/y` immediate (`0..63`), `MOV pull`/`push` stalling while TX empty / RX full with side-set active, same-clock host RX pop on full RX FIFO (verifying `push` stalls on `rx_full==1` and succeeds on the next clock; popped 0th byte `0x7F` reflects 2-FF `sync2` `0->1` latency on `IO0`), and `soft_reset` mid-stall clearing FIFOs & sequencer.
   4. `test_seq_stage3_full_random_model_comparison` — `20 × 3000` (`60,000`) clocks across all 8 opcodes `0..7`, random 64-word programs, `clk_div` `0..4`, `side_cfg`, `od_mask`, `jmp_pin_sel` `0..15`, `run_en`, `pin_raw`, simultaneous host TX push / RX pop, and occasional `soft_reset`, checking all RTL state, FIFOs, and flags against `Emulator` every single clock.
 * **Inconsistencies noted:** None in RTL vs. model. Note on cocotb/Icarus teardown: clearing single-cycle host pulses (`seq_host_tx_wr_en`, `seq_host_rx_rd_en`, `seq_soft_reset`) at `FallingEdge` must be flushed with `await ReadWrite()` in `step_system`, otherwise returning at the end of a test leaves a pending `cbReadWriteSynch` callback that fires after `Py_Finalize()` in Icarus `vvp`.
+
+## Stage 4 — Example Programs (`uart_tx.asm`, `spi_master.asm`, `i2c_write.asm`) & Verification Log
+
+* **Files updated:** `test/unit/test_seq.py`, `docs/verification_log.md`
+* **Gate results:**
+  * `verilator --lint-only -Wall -y src src/seq.v`: **0 warnings**
+  * `make -B` in `test/unit/`: **`TESTS=45 PASS=45 FAIL=0 SKIP=0`** (42 previous + 3 Stage 4 tests; `1,018,993.20 ns` simulated)
+  * `tabbypy3 -m pytest tests_py -q`: **`31 passed in 0.03s`**
+* **Tests added (`test/unit/test_seq.py`):**
+  1. `test_seq_stage4_uart_tx` — Assembles `programs/uart_tx.asm` across `(clk_div, D)` in `((0,3), (3,3), (1,7), (5,1))`, verifies cycle-for-cycle match against `Emulator` (including composed trace equivalence) and bit-exact `decode_uart` framing for `[0xA5, 0x00, 0xFF, 0x3C]`.
+  2. `test_seq_stage4_spi_master` — Assembles `programs/spi_master.asm` across `(clk_div, H)` in `((0,1), (2,1), (0,3), (3,0))`, verifies cycle-for-cycle match against `Emulator`, `SpiSlave` loopback `[0x5A, 0xC3, 0x00, 0xFF]`, fixed reply `0xA7` on `[0x3C, 0x81]`, and `SCK` idle-low / `H+2=3`-clock high duty cycle.
+  3. `test_seq_stage4_i2c_write` — Assembles `programs/i2c_write.asm` (`od_mask=0b11`) across `(clk_div, Q)` in `((0,1), (2,1), (1,3))` for both `ACK` and `NACK` (`[0xA6, 0x3C]`), verifying cycle-for-cycle match of raw `(pc, io_val, io_oe, pout)` (with raw `io_oe==0`) and open-drain composed `(io_out, io_oe)`, exact `I2cSlave` `START`/`STOP` counts (`2`), captured bytes, and RX ACK/NACK bits (`[0,0]` / `[1,1]`).
+* **Inconsistencies noted:** None. All three example programs match `Emulator` cycle-for-cycle on every clock.

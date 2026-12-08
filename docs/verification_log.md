@@ -99,12 +99,46 @@ AI use: code drafted with AI assistance, reviewed and tested by the author.
 | `test_load_program_fills_nop_and_validates` | PASS | `load_program` fills unused slots with `0xE000` and refuses `> 64` words or `run_en=True` |
 | `test_uart_tx_end_to_end_via_host_spi` | PASS | `programs/uart_tx.asm` loaded and driven via `HostSPI` produces exact `decode_uart` waveforms for all 4 timing pairs |
 
+## 2026-12-08 — `seq.v` (ISA v1.1 sequencer, Stages 1–4)
+
+* **Module verified:** `src/seq.v` (in subsystem testbench `tb_unit.v` wired with `prescaler.v`, `sync2.v`, `imem.v`, TX/RX `fifo8x8.v`)
+* **How run:**
+  * Lint: `/home/digant/oss-cad-suite/bin/verilator --lint-only -Wall -y src src/seq.v` (0 warnings)
+  * RTL unit tests: `make -B` in `test/unit/` (`COCOTB_TEST_MODULES=test_unit,test_fifo,test_imem,test_decode,test_seq`, `TESTS=45 PASS=45 FAIL=0 SKIP=0`, `1,018,993.20 ns` simulated)
+  * Golden model regression: `/home/digant/oss-cad-suite/bin/tabbypy3 -m pytest tests_py -q` (`31 passed in 0.03s`)
+* **Seeds used:**
+  * Stage 1 random comparison (`3 × 3,000` clocks): `0x51a9e101`, `0x51a9e102`, `0x51a9e103`
+  * Stage 2 random comparison (`3 × 3,000` clocks): `0x51a9e201`, `0x51a9e202`, `0x51a9e203`
+  * Stage 3 `WAIT` pin stimulus: `0x4a1757a1`
+  * Stage 3 full-ISA random comparison (`20 × 3,000 = 60,000` clocks): `0x51a9e300`..`0x51a9e313`
+
+| Test (`test/unit/test_seq.py`) | Result | What it proves |
+| :--- | :--- | :--- |
+| `test_seq_stage1_set_and_delays` | PASS | `SET` on `IO0`/`IO7`/`POUT0`/`POUT3`/`12..15`, `SET oe` with `od_mask` gating and `POUT` no-op, delays `0/1/5`, `clk_div` `0` & `3` |
+| `test_seq_stage1_sideset_and_conflict` | PASS | Side-set `N=1,2,3`, bases `0,5,9,11` (pin `>=12` ignored), side-set winning over same-clock `SET`, `side_en=0` no-op |
+| `test_seq_stage1_run_en_pause` | PASS | `run_en=0` freezes `pc`, `delay_left`, prescaler, and pin outputs and resumes without losing phase |
+| `test_seq_stage1_soft_reset` | PASS | `soft_reset` clears `pc`, `delay_left`, `io_val`, `io_oe`, `pout` to reset defaults while preserving IMEM and config |
+| `test_seq_stage1_pc_wrap` | PASS | Sequential `PC` increments wrap cleanly `63 -> 0` |
+| `test_seq_stage1_random_model_comparison` | PASS | `3 × 3,000` clocks of random `{SET, NOP(111)}`, `side_cfg`, `od_mask`, `clk_div` `0..4`, `run_en` match `Emulator` (`pc, io_val, io_oe, pout`, composed OD) |
+| `test_seq_stage2_out_all_dests_counts_dirs` | PASS | `OUT` across dests `0..15` (`IO`/`POUT`/`NULL`/`X`/`Y`), counts `1..8`, `lsb`/`msb`, delays `0..3`, and `X`/`Y` zeroing at `bit_idx==0` (`out x,1,lsb` -> `0x80`) |
+| `test_seq_stage2_in_all_srcs_counts_dirs` | PASS | `IN` across srcs `0..15` (`12..15` read `0`), counts `1..8`, `lsb`/`msb`, delays `0..3`, consecutive short `IN`s retaining `ISR` |
+| `test_seq_stage2_sideset_per_bit_and_soft_reset` | PASS | Multi-bit `OUT`/`IN` applies `1+delay` ticks and side-set on every bit, advances `PC` only on final bit, and `soft_reset` clears `bit_idx` |
+| `test_seq_stage2_random_model_comparison` | PASS | `3 × 3,000` clocks of random `{SET, OUT, IN, NOP(111)}` match `Emulator` across all outputs and debug state (`x, y, osr, isr, bit_idx, delay_left`) |
+| `test_seq_stage3_jumps_all_conditions` | PASS | `JMPA` (`always, x--, y--, txe`) incl. `0/1/5/255` and `0->255` borrow, and `JMPB` (`pin, npin, xnz, xz`) across `jmp_pin_sel` `0..15` (`12..15` read `0`) |
+| `test_seq_stage3_wait_and_stalls_with_sideset` | PASS | `WAIT 0/1` on `IO`/`PIN` and `12..15` (`0`) applies side-set on every stall tick, honors `delay` once met, and exits stall cleanly on `soft_reset` |
+| `test_seq_stage3_mov_and_fifo_stalls` | PASS | `MOV x/y` imm, `MOV pull`/`push` stalls with side-set, same-clock host RX pop while `rx_full=1` stalls `push` by 1 clock, and `soft_reset` mid-stall |
+| `test_seq_stage3_full_random_model_comparison` | PASS | `20 × 3,000 = 60,000` clocks of all 8 opcodes, random 64-word programs, host FIFOs, `clk_div`, `side_cfg`, `od_mask`, `jmp_pin_sel`, `run_en`, `soft_reset` match `Emulator` every clock |
+| `test_seq_stage4_uart_tx` | PASS | `programs/uart_tx.asm` (`(clk_div, D)` in `(0,3),(3,3),(1,7),(5,1)`) matches `Emulator` every clock and passes `decode_uart` for `[0xA5, 0x00, 0xFF, 0x3C]` |
+| `test_seq_stage4_spi_master` | PASS | `programs/spi_master.asm` (`(clk_div, H)` in `(0,1),(2,1),(0,3),(3,0)`) matches `Emulator` every clock, passes `SpiSlave` loopback + reply `0xA7` + `H+2` duty check |
+| `test_seq_stage4_i2c_write` | PASS | `programs/i2c_write.asm` (`(clk_div, Q)` in `(0,1),(2,1),(1,3)`, ACK & NACK) matches `Emulator` every clock (raw `io_val/io_oe` and composed OD wired-AND) |
+
 ## Integration rules to remember
 
-* Reset and `soft_reset` take priority over `tick` in the sequencer.
+* Reset and `soft_reset` take priority over `tick` in the sequencer (`seq.v` execute condition is `run_en && tick`, with reset/`soft_reset` taking priority).
+* Open-drain mapping lives in a separate pin module, not in `seq.v` (`seq.v` emits raw `io_val`/`io_oe`, and only checks `od_mask` to ignore `SET oe` on open-drain pins).
 * `RUN_EN` is asynchronous and must go through `sync2`; for RTL-vs-model comparison feed the model's `run_en` delayed by 2 clocks.
 * FIFO `rd_data` is `0` when `empty` (matches "pop on empty returns `0x00`").
-* The sequencer decides `push`/`pull` success from the `full`/`empty` flags it sees in that clock, never from its own request (a same-clock host pop on a full RX FIFO drops the write, so a `push` must stall when `full=1`).
+* The sequencer's `push`/`pull` success is decided strictly from the `full`/`empty` flags seen in that clock, never from its own request (a same-clock host pop on a full RX FIFO drops the write, so a `push` must stall when `full=1`).
 * Host IMEM write enable = `write_cmd && !run_en_synced`; `imem` itself has no run check.
 * Host driver must fill unused IMEM slots with `NOP` (opcode `111`) because IMEM is not reset.
 * IMEM is `X` at power-up in RTL but zeros in the model: RTL-vs-model tests must write all 64 slots first.
