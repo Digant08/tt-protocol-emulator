@@ -1,0 +1,109 @@
+# Protocol Emulator ISA v1.1
+
+Supersedes the instruction format in `docs/architecture.md` (v1.0). The golden model
+(`model/emulator.py`) is the executable reference: where this text and the model
+disagree, fix one of them before writing RTL.
+
+## 1. What changed from v1.0 and why
+
+| Change | Why |
+|---|---|
+| IMEM 32 -> **64** words (PC 6 bits) | An I2C master alone is 18 words; multi-protocol or command-driven programs need headroom. Cost: +512 flops (about 3% of the 8x4 area); consider an IHP SRAM macro after the first synthesis run. |
+| `JMP` split into two opcodes (`100` JMPA, `110` JMPB), 6-bit target | Fits the larger PC. Also frees room for more conditions. |
+| `OUT`/`IN` gain a **direction bit** | UART is LSB-first, SPI/I2C are MSB-first. |
+| **Side-set** (config `side_cfg`, optional per instruction) | Lets one instruction move data *and* change a clock pin on the same tick. Needed for clean SPI/I2C timing; no extra instruction slots. |
+| `OUT` destinations **NULL / X / Y** (pin ids 12/13/14) | Data-dependent branching (`out x,1` then `jmp xnz`), the basis for bit-stuffing and CRC-style programs. |
+| New JMP conditions `X != 0`, `X == 0` (no decrement) | Branch on data without consuming the counter. |
+| **Open-drain mask** `od_mask` in config | One `OUT` or `SET` drives I2C lines correctly (value 1 releases the line). |
+| Defined stall, reset, timing and RUN_EN semantics | v1.0 left these open. |
+
+Moved: the `jmp_pin == 1/0` conditions now live in JMPB; `TX_EMPTY` stays in JMPA (cond 3). v1.0's `JMP` cond `101` is replaced by JMPB `01`.
+
+## 2. Instruction word (16 bits)
+
+```
+[15:13] opcode | [12:8] field | [7:0] operand
+```
+
+`field` (5 bits) is split by config `side_cfg[1:0]` = N (side-set width, 0..3):
+
+* N = 0: `field` = delay (0..31 ticks).
+* N > 0: `field` = `{side_en, side_value[N-1:0], delay[3-N:0]}`; delay is 4-N bits.
+  If `side_en`=1, pins `side_base .. side_base+N-1` take `side_value` (bit i -> pin base+i).
+
+| Opcode | Name | Operand `[7:0]` |
+|---|---|---|
+| `000` | SET | `[7]` target (0 = pin value, 1 = output enable), `[6]` value, `[3:0]` pin id |
+| `001` | OUT | `[7:4]` dest, `[3]` dir (0 LSB-first, 1 MSB-first), `[2:0]` bit count - 1 |
+| `010` | IN | `[7:4]` pin id, `[3]` dir, `[2:0]` bit count - 1 |
+| `011` | WAIT | `[7]` level, `[3:0]` pin id |
+| `100` | JMPA | `[7:6]` cond: `00` always, `01` X-- != 0, `10` Y-- != 0, `11` TX FIFO empty; `[5:0]` target |
+| `101` | MOV | `[7:6]` sub-op: `00` X <- imm, `01` Y <- imm, `10` pull TX FIFO -> OSR, `11` push ISR -> RX FIFO (ISR cleared); `[5:0]` imm |
+| `110` | JMPB | `[7:6]` cond: `00` jmp_pin == 1, `01` jmp_pin == 0, `10` X != 0, `11` X == 0; `[5:0]` target |
+| `111` | reserved | executes as NOP |
+
+Pin ids: `0..7` = IO0..IO7, `8..11` = POUT0..3 (writes) / PIN0..3 (reads), `12..15` no pin.
+`OUT` dest `12` and `15` = NULL (discard), `13` = X, `14` = Y. `SET` on ids 12..15 is a no-op
+(`nop` assembles to `set pin15`). `IN` from ids 12..15 reads 0. `SET oe` on ids 8..11 is a no-op.
+
+## 3. Host SPI commands (`HOST_CS_N`=0, mode 0)
+
+| Cmd | Function |
+|---|---|
+| `0x01` | Write IMEM: `addr[5:0]` + 16-bit word. Accepted only while `RUN_EN`=0. |
+| `0x02` | Push byte to TX FIFO (dropped if full). |
+| `0x03` | Pop byte from RX FIFO, shifted out on MISO. |
+| `0x04` | Config: `CLK_DIV[15:0]`, `ctrl[7:0]`, `od_mask[7:0]`, `side_cfg[7:0]` |
+| `0x05` | Status: BUSY, RX_FULL, RX_VALID, TX_FULL, TX_EMPTY, PC[5:0] |
+
+`ctrl[3:0]` = jmp_pin_sel (pin id 0..11 read by JMPB pin conditions), `ctrl[7]` = self-clearing
+soft_reset. `side_cfg[1:0]` = side-set width N, `side_cfg[7:4]` = base pin id.
+
+## 4. Cycle semantics
+
+* **Tick**: one every `CLK_DIV+1` clocks (`CLK_DIV=0`: every clock). Prescaler holds while `RUN_EN`=0.
+* **Timing**: an instruction takes `1 + delay` ticks. It executes on its first tick; its effect
+  is visible on the pins right after that clock edge (outputs are registered).
+* **Multi-bit OUT/IN**: one bit per `1 + delay` ticks, so `n * (1 + delay)` in total. IN samples at the
+  start of each bit slot. Dest X/Y shift in like the ISR (MSB-first: `X = (X<<1)|bit`; LSB-first: `X = (X>>1)|(bit<<7)`).
+* **Stalls**: WAIT (level not met), `pull` (TX empty), `push` (RX full) re-evaluate every tick. The delay
+  starts only after the instruction completes. Side-set is applied on every evaluation, including stall ticks.
+* **Side-set** is applied after the main effect and wins on a pin conflict. It does not change output enables.
+* **JMP X-- / Y--**: test non-zero, then decrement (wraps 0 -> 255 even when not taken). Reserved conditions never occur.
+* **Shifting**: `OUT` LSB-first outputs OSR[0] and shifts right; MSB-first outputs OSR[7] and shifts left.
+  `IN` LSB-first shifts into ISR[7], right; MSB-first shifts into ISR[0], left.
+* **Inputs**: 2-FF synchronizers on all 12 readable pins; reads see 2 clocks of latency.
+* **Open drain** (`od_mask` bit set, IO0..7 only): `io_out` forced 0, `io_oe = ~pin_value`; `SET oe` is ignored.
+* **Reset / soft_reset**: PC, X, Y, OSR, ISR = 0; FIFOs empty; `uio_oe` = 0; IO0..7 values = 1; POUT = 0;
+  delay and bit counters cleared. IMEM is **not** reset (host reloads after power-up); synchronizers are
+  reset by `rst_n` only. soft_reset keeps IMEM, config and synchronizers.
+* **RUN_EN = 0**: sequencer and prescaler pause; outputs hold. BUSY mirrors RUN_EN for now.
+* **IMEM wrap**: PC wraps from 63 to 0.
+
+## 5. Assembler summary (`tools/asm.py`)
+
+```
+.equ NAME VALUE          .side_set N BASE
+set [oe] PIN, v [side V] [d]     nop [side V] [d]
+out DEST, n, lsb|msb [side V] [d]    in SRC, n, lsb|msb [side V] [d]
+wait 0|1, PIN [side V] [d]
+jmp always|x--|y--|txe|pin|npin|xnz|xz, label [side V] [d]
+mov x|y, imm  |  pull  |  push
+```
+The assembler writes `prog.hex` and `prog.cfg.json` (`side_cfg` to load with SPI cmd `0x04`).
+
+## 6. Example programs and measured size
+
+| Program | Words | Verified in golden model |
+|---|---|---|
+| `uart_tx.asm` | 7 | exact waveform, 4 (CLK_DIV, delay) pairs, back-to-back bytes |
+| `spi_master.asm` | 15 | mode 0, loopback and fixed-reply slave, 4 timing pairs |
+| `i2c_write.asm` | 18 | START/byte/ACK/STOP, ACK and NACK, 3 timing pairs, open-drain wired-AND |
+
+## 7. Known open items
+
+1. Cycle-level agreement with RTL is untested (no RTL yet); the model fixes the convention first.
+2. `BUSY` is just `RUN_EN`; refine when the host driver needs a real idle indicator.
+3. Low-speed USB and 10BASE-T are not attempted; `OUT x`/`jmp xnz` gives data branching, but no ALU
+   (no XOR/ADD) means CRC will cost many instructions. Revisit after baseline protocols work in RTL.
+4. IMEM as flops vs SRAM macro: decide from synthesis area.
