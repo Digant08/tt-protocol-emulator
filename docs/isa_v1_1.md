@@ -46,7 +46,7 @@ Moved: the `jmp_pin == 1/0` conditions now live in JMPB; `TX_EMPTY` stays in JMP
 
 Pin ids: `0..7` = IO0..IO7, `8..11` = POUT0..3 (writes) / PIN0..3 (reads), `12..15` no pin.
 `OUT` dest `12` and `15` = NULL (discard), `13` = X, `14` = Y. `SET` on ids 12..15 is a no-op
-(`nop` assembles to `set pin15`). Pin ids 12..15 always read as 0; this applies to IN, WAIT and jmp_pin_sel. (The assembler forbids pin12..15 on wait.) `SET oe` on ids 8..11 is a no-op.
+(`nop` assembles to `set pin15`). Two NOP encodings exist (`0x000F` from the assembler's `nop` pseudo-op, `0xE000` opcode `111` used to fill unused IMEM); both are 1-tick no-ops. Pin ids 12..15 always read as 0; this applies to IN, WAIT and jmp_pin_sel. (The assembler forbids pin12..15 on wait.) `SET oe` on ids 8..11 is a no-op.
 
 ## 3. Host SPI commands (`HOST_CS_N`=0, mode 0)
 
@@ -59,7 +59,7 @@ Pin ids: `0..7` = IO0..IO7, `8..11` = POUT0..3 (writes) / PIN0..3 (reads), `12..
 | `0x05` | Status: BUSY, RX_FULL, RX_VALID, TX_FULL, TX_EMPTY, PC[5:0] |
 
 `ctrl[3:0]` = jmp_pin_sel (pin id 0..11 read by JMPB pin conditions), `ctrl[7]` = self-clearing
-soft_reset. `side_cfg[1:0]` = side-set width N, `side_cfg[7:4]` = base pin id.
+soft_reset. `side_cfg[1:0]` = side-set width N, `side_cfg[7:4]` = base pin id; `side_cfg[3:2]` are reserved and ignored.
 
 ## 4. Cycle semantics
 

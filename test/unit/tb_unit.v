@@ -42,6 +42,40 @@ module tb_unit ();
   wire [3:0]  dec_side_base;
   wire [1:0]  dec_side_n;
 
+  // Sequencer subsystem (sync2 -> seq, prescaler -> seq, imem -> seq)
+  reg         seq_rst_n = 1'b0;
+  reg         seq_soft_reset = 1'b0;
+  reg         seq_run_en = 1'b0;
+  reg  [15:0] seq_clk_div = 16'd0;
+  reg  [7:0]  seq_side_cfg = 8'd0;
+  reg  [3:0]  seq_jmp_pin_sel = 4'd0;
+  reg  [7:0]  seq_od_mask = 8'd0;
+  reg  [11:0] seq_pin_raw = 12'd0;
+  reg         seq_imem_we = 1'b0;
+  reg  [5:0]  seq_imem_waddr = 6'd0;
+  reg  [15:0] seq_imem_wdata = 16'd0;
+  reg  [7:0]  seq_tx_data = 8'd0;
+  reg         seq_tx_empty = 1'b1;
+  reg         seq_rx_full = 1'b0;
+
+  wire        seq_tick;
+  wire [11:0] seq_pin_synced;
+  wire [15:0] seq_instr;
+  wire        seq_tx_pop;
+  wire        seq_rx_push;
+  wire [7:0]  seq_rx_data;
+  wire [5:0]  seq_pc;
+  wire [7:0]  seq_io_val;
+  wire [7:0]  seq_io_oe;
+  wire [3:0]  seq_pout;
+  wire [7:0]  seq_x;
+  wire [7:0]  seq_y;
+  wire [7:0]  seq_osr;
+  wire [7:0]  seq_isr;
+  wire [2:0]  seq_bit_idx;
+  wire [4:0]  seq_delay_left;
+  wire        seq_stalled;
+
   prescaler u_prescaler (
       .clk    (clk),
       .rst_n  (rst_n),
@@ -89,5 +123,60 @@ module tb_unit ();
       .side_val (dec_side_val),
       .side_base(dec_side_base),
       .side_n   (dec_side_n)
+  );
+
+  prescaler u_seq_prescaler (
+      .clk    (clk),
+      .rst_n  (seq_rst_n),
+      .clr    (seq_soft_reset),
+      .en     (seq_run_en),
+      .clk_div(seq_clk_div),
+      .tick   (seq_tick)
+  );
+
+  sync2 #(.W(12)) u_seq_sync2 (
+      .clk  (clk),
+      .rst_n(seq_rst_n),
+      .d    (seq_pin_raw),
+      .q    (seq_pin_synced)
+  );
+
+  imem u_seq_imem (
+      .clk  (clk),
+      .we   (seq_imem_we),
+      .waddr(seq_imem_waddr),
+      .wdata(seq_imem_wdata),
+      .raddr(seq_pc),
+      .rdata(seq_instr)
+  );
+
+  seq u_seq (
+      .clk           (clk),
+      .rst_n         (seq_rst_n),
+      .soft_reset    (seq_soft_reset),
+      .run_en        (seq_run_en),
+      .tick          (seq_tick),
+      .side_cfg      (seq_side_cfg),
+      .jmp_pin_sel   (seq_jmp_pin_sel),
+      .od_mask       (seq_od_mask),
+      .instr         (seq_instr),
+      .pin_in        (seq_pin_synced),
+      .tx_data       (seq_tx_data),
+      .tx_empty      (seq_tx_empty),
+      .tx_pop        (seq_tx_pop),
+      .rx_full       (seq_rx_full),
+      .rx_push       (seq_rx_push),
+      .rx_data       (seq_rx_data),
+      .pc            (seq_pc),
+      .io_val        (seq_io_val),
+      .io_oe         (seq_io_oe),
+      .pout          (seq_pout),
+      .dbg_x         (seq_x),
+      .dbg_y         (seq_y),
+      .dbg_osr       (seq_osr),
+      .dbg_isr       (seq_isr),
+      .dbg_bit_idx   (seq_bit_idx),
+      .dbg_delay_left(seq_delay_left),
+      .dbg_stalled   (seq_stalled)
   );
 endmodule
