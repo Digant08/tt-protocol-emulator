@@ -1,9 +1,9 @@
-# Makefile for unit tests (prescaler, sync2, fifo8x8)
+# Makefile for unit tests (prescaler, sync2, fifo8x8, imem)
 SIM ?= icarus
 FST ?= -fst
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../../src
-PROJECT_SOURCES = prescaler.v sync2.v fifo8x8.v
+PROJECT_SOURCES = prescaler.v sync2.v fifo8x8.v imem.v
 
 SIM_BUILD = sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
@@ -12,6 +12,6 @@ VERILOG_SOURCES += $(PWD)/tb_unit.v
 COMPILE_ARGS += -I$(SRC_DIR)
 
 TOPLEVEL = tb_unit
-COCOTB_TEST_MODULES = test_unit,test_fifo
+COCOTB_TEST_MODULES = test_unit,test_fifo,test_imem
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

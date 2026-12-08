@@ -132,7 +132,7 @@ The assembler writes `prog.hex` and `prog.cfg.json` (`side_cfg` to load with SPI
 (`MOSI` = host to chip, `MISO` = chip to host, `x` = don't care)
 
 * **`0x01` Write IMEM (4 bytes):** `[cmd][xx + addr[5:0]][word[15:8]][word[7:0]]`.
-  Write happens at the last bit of byte 4. Silently ignored if `RUN_EN = 1`. `addr[7:6]` ignored (addresses wrap at 64).
+  Write happens at the last bit of byte 4. Silently ignored if `RUN_EN = 1`. `addr[7:6]` ignored (addresses wrap at 64). IMEM is not reset; the host should write NOP (opcode 111) into every unused slot.
 * **`0x02` Push TX (2 bytes):** `[cmd][data]`.
   Dropped if TX FIFO is full.
 * **`0x03` Pop RX (2 bytes):** `[cmd][MOSI x, MISO = data]`.

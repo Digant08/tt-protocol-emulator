@@ -42,8 +42,31 @@ AI use: code drafted with AI assistance, reviewed and tested by the author.
 | `test_fifo_randomized_reference` | PASS | 3000 clocks of random `wr_en`/`rd_en`/`wr_data`/`clr` (seed `0x51f02026`) match Python `deque` on `full`, `empty`, and `rd_data` every clock |
 | `test_model_vs_rtl_fifo_sequence` | PASS | Matches `Emulator` TX FIFO (`tx_push` + `pull` execution) `tx_full`/`tx_empty` flags and popped byte values |
 
+## 2026-12-08 — `imem.v`
+
+* **Module verified:** `src/imem.v` (`64 x 16-bit` flop array, combinational read)
+* **How run:**
+  * Lint: `/home/digant/oss-cad-suite/bin/verilator --lint-only -Wall src/imem.v` (0 warnings)
+  * RTL unit tests: `make -B` in `test/unit/` (`COCOTB_TEST_MODULES=test_unit,test_fifo,test_imem`, `TESTS=25 PASS=25 FAIL=0 SKIP=0`)
+  * Golden model regression: `/home/digant/oss-cad-suite/bin/tabbypy3 -m pytest tests_py -q` (`18 passed`)
+  * Generic synthesis area estimate (Yosys 0.71+205 `synth -top imem; stat` — generic RTL cells, **not** IHP CMOS5L standard cells): `2871` total cells (`1024` `$_DFFE_PP_` flops, `640` `$_MUX_`, `1207` combinational gates: `98` `$_ANDNOT_`, `301` `$_AND_`, `384` `$_NAND_`, `226` `$_NOR_`, `6` `$_NOT_`, `144` `$_ORNOT_`, `48` `$_OR_`).
+
+| Test (`test/unit/test_imem.py`) | Result | What it proves |
+| :--- | :--- | :--- |
+| `test_imem_write_read_all_64` | PASS | All 64 slots store distinct random 16-bit words (seed `0x13e32026`) and read back cleanly with `is_resolvable` |
+| `test_imem_single_write_preserves_others` | PASS | Writing one address preserves all other 63 words |
+| `test_imem_we_zero_ignores_writes` | PASS | Toggling `waddr`/`wdata` with `we=0` alters nothing |
+| `test_imem_overwrite` | PASS | Overwriting an address (`A` then `B`) returns `B` |
+| `test_imem_read_during_write_same_addr` | PASS | Same-address read-during-write outputs old data before `posedge clk` and new data after |
+| `test_imem_combinational_read` | PASS | Changing `raddr` updates `rdata` combinationally (settled via `Timer` without a clock edge) |
+| `test_imem_randomized_reference` | PASS | 2000 random `we`/`waddr`/`wdata`/`raddr` cycles (seed `0x7a4d1664`) match Python list reference on written slots |
+| `test_model_vs_rtl_imem` | PASS | All 64 words loaded via `Emulator.load_imem()` match RTL `imem` `rdata` |
+
 ## Integration rules to remember
 
 * Reset and `soft_reset` take priority over `tick` in the sequencer.
 * `RUN_EN` is asynchronous and must go through `sync2`; for RTL-vs-model comparison feed the model's `run_en` delayed by 2 clocks.
 * FIFO `rd_data` is `0` when `empty` (matches "pop on empty returns `0x00`").
+* The sequencer decides `push`/`pull` success from the `full`/`empty` flags it sees in that clock, never from its own request (a same-clock host pop on a full RX FIFO drops the write, so a `push` must stall when `full=1`).
+* Host IMEM write enable = `write_cmd && !run_en_synced`; `imem` itself has no run check.
+* Host driver must fill unused IMEM slots with `NOP` (opcode `111`) because IMEM is not reset.

@@ -26,6 +26,12 @@ module tb_unit ();
   wire        fifo_full;
   wire        fifo_empty;
 
+  reg         imem_we;
+  reg  [5:0]  imem_waddr;
+  reg  [15:0] imem_wdata;
+  reg  [5:0]  imem_raddr;
+  wire [15:0] imem_rdata;
+
   prescaler u_prescaler (
       .clk    (clk),
       .rst_n  (rst_n),
@@ -52,5 +58,14 @@ module tb_unit ();
       .rd_data(fifo_rd_data),
       .full   (fifo_full),
       .empty  (fifo_empty)
+  );
+
+  imem u_imem (
+      .clk  (clk),
+      .we   (imem_we),
+      .waddr(imem_waddr),
+      .wdata(imem_wdata),
+      .raddr(imem_raddr),
+      .rdata(imem_rdata)
   );
 endmodule
