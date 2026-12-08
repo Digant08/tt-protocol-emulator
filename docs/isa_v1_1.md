@@ -46,7 +46,7 @@ Moved: the `jmp_pin == 1/0` conditions now live in JMPB; `TX_EMPTY` stays in JMP
 
 Pin ids: `0..7` = IO0..IO7, `8..11` = POUT0..3 (writes) / PIN0..3 (reads), `12..15` no pin.
 `OUT` dest `12` and `15` = NULL (discard), `13` = X, `14` = Y. `SET` on ids 12..15 is a no-op
-(`nop` assembles to `set pin15`). `IN` from ids 12..15 reads 0. `SET oe` on ids 8..11 is a no-op.
+(`nop` assembles to `set pin15`). Pin ids 12..15 always read as 0; this applies to IN, WAIT and jmp_pin_sel. (The assembler forbids pin12..15 on wait.) `SET oe` on ids 8..11 is a no-op.
 
 ## 3. Host SPI commands (`HOST_CS_N`=0, mode 0)
 
@@ -73,7 +73,7 @@ soft_reset. `side_cfg[1:0]` = side-set width N, `side_cfg[7:4]` = base pin id.
 * **Side-set** is applied after the main effect and wins on a pin conflict. It does not change output enables.
 * **JMP X-- / Y--**: test non-zero, then decrement (wraps 0 -> 255 even when not taken). Reserved conditions never occur.
 * **Shifting**: `OUT` LSB-first outputs OSR[0] and shifts right; MSB-first outputs OSR[7] and shifts left.
-  `IN` LSB-first shifts into ISR[7], right; MSB-first shifts into ISR[0], left.
+  `IN` LSB-first shifts into ISR[7], right; MSB-first shifts into ISR[0], left. IN shifts into the existing ISR without clearing it first; only push (or reset) clears the ISR. Programs doing several short INs should push when done.
 * **Inputs**: 2-FF synchronizers on all 12 readable pins; reads see 2 clocks of latency.
 * **Open drain** (`od_mask` bit set, IO0..7 only): `io_out` forced 0, `io_oe = ~pin_value`; `SET oe` is ignored.
 * **Reset / soft_reset**: PC, X, Y, OSR, ISR = 0; FIFOs empty; `uio_oe` = 0; IO0..7 values = 1; POUT = 0;
@@ -138,7 +138,7 @@ The assembler writes `prog.hex` and `prog.cfg.json` (`side_cfg` to load with SPI
 * **`0x03` Pop RX (2 bytes):** `[cmd][MOSI x, MISO = data]`.
   Snapshot of RX FIFO front is taken at the end of the command byte. If empty at that moment, `MISO` returns `0x00` and nothing is removed. If not empty, the byte is removed only after the host has clocked all 8 data bits (aborted read loses no data). Host distinguishes "empty" from "real zero" via the `RX_VALID` pin or the status command (`0x05`).
 * **`0x04` Config (6 bytes):** `[cmd][CLK_DIV[15:8]][CLK_DIV[7:0]][ctrl][od_mask][side_cfg]`.
-  Applied atomically at the last bit of byte 6. `ctrl[3:0]` = `jmp_pin_sel`, `ctrl[7]` = `soft_reset` (self-clearing), `ctrl[6:4]` are reserved: ignored on write, read as `0` (send `0`). Allowed any time; recommended while `RUN_EN = 0`. `side_cfg` layout is unchanged from earlier in this spec (`side_cfg[1:0]` = width `N`, `side_cfg[7:4]` = `side_base`).
+  Applied atomically at the last bit of byte 6. `ctrl[3:0]` = `jmp_pin_sel`, `ctrl[7]` = `soft_reset` (self-clearing), `ctrl[6:4]` are reserved: ignored on write (not stored; send `0`). Allowed any time; recommended while `RUN_EN = 0`. `side_cfg` layout is unchanged from earlier in this spec (`side_cfg[1:0]` = width `N`, `side_cfg[7:4]` = `side_base`).
 * **`0x05` Status (3 bytes):** `[cmd][MOSI x, MISO = flags][MOSI x, MISO = PC byte]`.
   One snapshot at the end of the command byte so both bytes are consistent. `flags`: bit 0 `BUSY`, bit 1 `RX_FULL`, bit 2 `RX_VALID`, bit 3 `TX_FULL`, bit 4 `TX_EMPTY`, `bits[7:5] = 0`. `PC byte`: `00 + PC[5:0]`. `PC` is a moment-ago snapshot, for debugging. Note: `BUSY` currently mirrors `RUN_EN`. These flag bits are for the SPI status command only; their order differs from the `uo_out` status pins.
 
