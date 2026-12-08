@@ -173,8 +173,12 @@ class Emulator:
                 else:
                     bit, self.osr = self.osr & 1, self.osr >> 1
                 if pid == DEST_X:
+                    if self.bit_idx == 0:          # clear dest once at start of OUT
+                        self.x = 0
                     self.x = self._shift_in(self.x, bit, msb)
                 elif pid == DEST_Y:
+                    if self.bit_idx == 0:
+                        self.y = 0
                     self.y = self._shift_in(self.y, bit, msb)
                 else:
                     self._write_pin(pid, bit)      # 12/15 = NULL (discard)

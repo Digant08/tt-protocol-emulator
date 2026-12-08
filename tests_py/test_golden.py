@@ -52,7 +52,7 @@ def test_side_set_encoding():
 def test_assembler_errors():
     for bad in ["set PIN0, 1", "in POUT0, 1, lsb", "mov x, 64", "out IO0, 9, lsb",
                 "set oe POUT0, 1", "jmp always, nowhere", "foo", "nop side 1",
-                "set IO0, 1 32", ".side_set 1 0\nnop 8"]:
+                "set IO0, 1 32", ".side_set 1 0\nnop 8", ".side_set 3 11"]:
         try:
             assemble(bad)
         except AsmError:
@@ -114,8 +114,9 @@ def test_open_drain():
 
 def test_out_to_x_and_branch():
     src = """
+        mov x, 5
         pull
-        out x, 1, msb        ; X <- OSR bit7
+        out x, 1, msb        ; X <- OSR bit7 (clears X first)
         jmp xnz, one
         set oe IO0, 1
         set IO0, 0
@@ -137,7 +138,7 @@ def test_loop_counts_and_mov_push():
         mov x, 5
         mov y, 0
 l:      jmp x--, l           ; spins 5 times then falls through
-        in IO0, 8, lsb       ; reads 8 bits (pin low by default -> zeros)
+        in IO0, 8, lsb       ; pin driven high (io_in=0xFF gives all ones)
         push
 end:    jmp always, end
     """

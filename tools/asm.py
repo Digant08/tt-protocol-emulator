@@ -91,6 +91,8 @@ def assemble(text, defines=None):
             side_n, side_base = int(toks[1], 0), int(toks[2], 0)
             if not 0 <= side_n <= 3 or not 0 <= side_base <= 11:
                 raise AsmError(f"line {ln}: .side_set range (N 0..3, BASE 0..11)")
+            if side_n > 0 and side_base + side_n > 12:
+                raise AsmError(f"line {ln}: .side_set BASE + N must be <= 12")
             continue
         for p in pending:
             labels[p] = len(items)

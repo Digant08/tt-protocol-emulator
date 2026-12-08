@@ -28,8 +28,9 @@ Moved: the `jmp_pin == 1/0` conditions now live in JMPB; `TX_EMPTY` stays in JMP
 `field` (5 bits) is split by config `side_cfg[1:0]` = N (side-set width, 0..3):
 
 * N = 0: `field` = delay (0..31 ticks).
-* N > 0: `field` = `{side_en, side_value[N-1:0], delay[3-N:0]}`; delay is 4-N bits.
+* N > 0: `field` = `{side_en, side_value[N-1:0], delay[3-N:0]}`; delay is 4-N bits (e.g. N=3 leaves a 1-bit delay, 0..1).
   If `side_en`=1, pins `side_base .. side_base+N-1` take `side_value` (bit i -> pin base+i).
+  `BASE + N` must be <= 12 so all side-set pins stay within pin ids `0..11`.
 
 | Opcode | Name | Operand `[7:0]` |
 |---|---|---|
@@ -65,7 +66,7 @@ soft_reset. `side_cfg[1:0]` = side-set width N, `side_cfg[7:4]` = base pin id.
 * **Timing**: an instruction takes `1 + delay` ticks. It executes on its first tick; its effect
   is visible on the pins right after that clock edge (outputs are registered).
 * **Multi-bit OUT/IN**: one bit per `1 + delay` ticks, so `n * (1 + delay)` in total. IN samples at the
-  start of each bit slot. Dest X/Y shift in like the ISR (MSB-first: `X = (X<<1)|bit`; LSB-first: `X = (X>>1)|(bit<<7)`).
+  start of each bit slot. OUT to X/Y first clears the register, then shifts bits in like the ISR (MSB-first: `X=(X<<1)|bit`; LSB-first: `X=(X>>1)|(bit<<7)`). After `'out x,1'` X equals the bit.
 * **Stalls**: WAIT (level not met), `pull` (TX empty), `push` (RX full) re-evaluate every tick. The delay
   starts only after the instruction completes. Side-set is applied on every evaluation, including stall ticks.
 * **Side-set** is applied after the main effect and wins on a pin conflict. It does not change output enables.
@@ -88,7 +89,7 @@ set [oe] PIN, v [side V] [d]     nop [side V] [d]
 out DEST, n, lsb|msb [side V] [d]    in SRC, n, lsb|msb [side V] [d]
 wait 0|1, PIN [side V] [d]
 jmp always|x--|y--|txe|pin|npin|xnz|xz, label [side V] [d]
-mov x|y, imm  |  pull  |  push
+mov x|y, imm [side V] [d]  |  pull [side V] [d]  |  push [side V] [d]
 ```
 The assembler writes `prog.hex` and `prog.cfg.json` (`side_cfg` to load with SPI cmd `0x04`).
 
@@ -107,3 +108,4 @@ The assembler writes `prog.hex` and `prog.cfg.json` (`side_cfg` to load with SPI
 3. Low-speed USB and 10BASE-T are not attempted; `OUT x`/`jmp xnz` gives data branching, but no ALU
    (no XOR/ADD) means CRC will cost many instructions. Revisit after baseline protocols work in RTL.
 4. IMEM as flops vs SRAM macro: decide from synthesis area.
+5. Host SPI wire format is not yet specified (byte counts, bit order, address padding, value returned when popping an empty RX FIFO, status byte packing). Define before writing the SPI host RTL.
