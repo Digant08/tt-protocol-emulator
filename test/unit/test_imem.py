@@ -31,6 +31,8 @@ async def init_imem_tb(dut):
     dut.imem_waddr.value = 0
     dut.imem_wdata.value = 0
     dut.imem_raddr.value = 0
+    dut.dec_instr.value = 0
+    dut.dec_side_cfg.value = 0
     await FallingEdge(dut.clk)
 
 

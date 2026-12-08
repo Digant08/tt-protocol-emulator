@@ -32,6 +32,16 @@ module tb_unit ();
   reg  [5:0]  imem_raddr;
   wire [15:0] imem_rdata;
 
+  reg  [15:0] dec_instr;
+  reg  [7:0]  dec_side_cfg;
+  wire [2:0]  dec_opcode;
+  wire [7:0]  dec_operand;
+  wire [4:0]  dec_delay;
+  wire        dec_side_en;
+  wire [2:0]  dec_side_val;
+  wire [3:0]  dec_side_base;
+  wire [1:0]  dec_side_n;
+
   prescaler u_prescaler (
       .clk    (clk),
       .rst_n  (rst_n),
@@ -67,5 +77,17 @@ module tb_unit ();
       .wdata(imem_wdata),
       .raddr(imem_raddr),
       .rdata(imem_rdata)
+  );
+
+  decode u_decode (
+      .instr    (dec_instr),
+      .side_cfg (dec_side_cfg),
+      .opcode   (dec_opcode),
+      .operand  (dec_operand),
+      .delay    (dec_delay),
+      .side_en  (dec_side_en),
+      .side_val (dec_side_val),
+      .side_base(dec_side_base),
+      .side_n   (dec_side_n)
   );
 endmodule

@@ -62,6 +62,21 @@ AI use: code drafted with AI assistance, reviewed and tested by the author.
 | `test_imem_randomized_reference` | PASS | 2000 random `we`/`waddr`/`wdata`/`raddr` cycles (seed `0x7a4d1664`) match Python list reference on written slots |
 | `test_model_vs_rtl_imem` | PASS | All 64 words loaded via `Emulator.load_imem()` match RTL `imem` `rdata` |
 
+## 2026-12-08 — `decode.v`
+
+* **Module verified:** `src/decode.v` (combinational instruction field splitter)
+* **How run:**
+  * Lint: `/home/digant/oss-cad-suite/bin/verilator --lint-only -Wall src/decode.v` (0 warnings)
+  * RTL unit tests: `make -B` in `test/unit/` (`COCOTB_TEST_MODULES=test_unit,test_fifo,test_imem,test_decode`, `TESTS=28 PASS=28 FAIL=0 SKIP=0`)
+  * Golden model regression: `/home/digant/oss-cad-suite/bin/tabbypy3 -m pytest tests_py -q` (`18 passed`)
+* **Exhaustive scope:** All `65,536 × 4 = 262,144` `(instr, side_cfg[1:0])` pairs with varied `side_cfg[7:4]` and `side_cfg[3:2]` (`0x00, 0x4C, 0x94, 0xF8`), plus `20,000` random `(instr, side_cfg)` pairs across all 256 `side_cfg` values (`282,144` vectors total).
+
+| Test (`test/unit/test_decode.py`) | Result | What it proves |
+| :--- | :--- | :--- |
+| `test_decode_exhaustive_and_random` | PASS | Exhaustive `65,536 × 4` `(instr, side_n)` + `20,000` random `(instr, side_cfg)` (seed `0xdec0de01`) match Python model slice logic with zero X/Z outputs |
+| `test_decode_spot_checks` | PASS | Hand-computed spot checks (2 instructions per `side_n` in `0..3`) match all 7 outputs |
+| `test_decode_against_assembler` | PASS | Words assembled via `tools/asm.py` (`.side_set 2 4`) decode back to exact `side_n`, `side_base`, `side_en`, `side_val`, and `delay` |
+
 ## Integration rules to remember
 
 * Reset and `soft_reset` take priority over `tick` in the sequencer.
@@ -70,3 +85,4 @@ AI use: code drafted with AI assistance, reviewed and tested by the author.
 * The sequencer decides `push`/`pull` success from the `full`/`empty` flags it sees in that clock, never from its own request (a same-clock host pop on a full RX FIFO drops the write, so a `push` must stall when `full=1`).
 * Host IMEM write enable = `write_cmd && !run_en_synced`; `imem` itself has no run check.
 * Host driver must fill unused IMEM slots with `NOP` (opcode `111`) because IMEM is not reset.
+* IMEM is `X` at power-up in RTL but zeros in the model: RTL-vs-model tests must write all 64 slots first.

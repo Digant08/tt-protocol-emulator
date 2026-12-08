@@ -32,6 +32,8 @@ async def reset_fifo(dut, cycles=3):
     dut.imem_waddr.value = 0
     dut.imem_wdata.value = 0
     dut.imem_raddr.value = 0
+    dut.dec_instr.value = 0
+    dut.dec_side_cfg.value = 0
     for _ in range(cycles):
         await RisingEdge(dut.clk)
     await FallingEdge(dut.clk)
