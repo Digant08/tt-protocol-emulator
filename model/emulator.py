@@ -55,6 +55,10 @@ class Emulator:
     def hard_reset(self):
         """rst_n asserted: everything except IMEM contents."""
         self._reset_core()
+        self.clk_div = 0
+        self.ctrl = 0
+        self.od_mask = 0
+        self.side_cfg = 0
         self.sync1 = 0
         self.sync2 = 0
         self.cycle = 0
@@ -87,7 +91,7 @@ class Emulator:
     def write_config(self, clk_div, ctrl, od_mask, side_cfg=0):
         """SPI cmd 0x04: CLK_DIV[15:0], ctrl[7:0], od_mask[7:0], side_cfg[7:0]."""
         self.clk_div = clk_div & 0xFFFF
-        self.ctrl = ctrl & 0x7F
+        self.ctrl = ctrl & 0x0F
         self.od_mask = od_mask & 0xFF
         self.side_cfg = side_cfg & 0xFF
         if ctrl & 0x80:

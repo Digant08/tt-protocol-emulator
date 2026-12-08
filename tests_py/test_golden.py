@@ -162,6 +162,39 @@ def test_imem_write_blocked_while_running():
     assert e.load_imem(0, 0x1234) is False
 
 
+def test_hard_reset_clears_config():
+    e = Emulator()
+    e.run_en = False
+    e.write_config(clk_div=7, ctrl=0x05, od_mask=0x3C, side_cfg=0x41)
+    e.hard_reset()
+    assert (e.clk_div, e.ctrl, e.od_mask, e.side_cfg) == (0, 0, 0, 0)
+    assert e.run_en is False
+
+
+def test_ctrl_reserved_bits_ignored():
+    e = make("mov x, 3\nj: jmp always, j")
+    for _ in range(5):
+        e.step()
+    assert e.x == 3
+    e.write_config(0, 0x75, 0)
+    assert e.ctrl == 0x05 and e.x == 3
+
+
+def test_out_x_one_bit_lsb_lands_in_bit7():
+    # bits shift in like the ISR; with count 1, LSB-first lands in bit 7
+    src = """
+        mov x, 5
+        pull
+        out x, 1, lsb
+end:    jmp always, end
+    """
+    e = make(src)
+    e.tx_push(0x01)
+    for _ in range(10):
+        e.step()
+    assert e.x == 0x80
+
+
 # ------------------------------------------------------------------ UART TX
 def decode_uart(trace, pin, B):
     """Return list of bytes; assert every bit window is exactly B clocks and constant."""
