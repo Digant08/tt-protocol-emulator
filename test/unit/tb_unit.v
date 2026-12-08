@@ -18,6 +18,14 @@ module tb_unit ();
   reg  [11:0] sync_d;
   wire [11:0] sync_q;
 
+  reg         fifo_clr;
+  reg         fifo_wr_en;
+  reg  [7:0]  fifo_wr_data;
+  reg         fifo_rd_en;
+  wire [7:0]  fifo_rd_data;
+  wire        fifo_full;
+  wire        fifo_empty;
+
   prescaler u_prescaler (
       .clk    (clk),
       .rst_n  (rst_n),
@@ -32,5 +40,17 @@ module tb_unit ();
       .rst_n(rst_n),
       .d    (sync_d),
       .q    (sync_q)
+  );
+
+  fifo8x8 u_fifo (
+      .clk    (clk),
+      .rst_n  (rst_n),
+      .clr    (fifo_clr),
+      .wr_en  (fifo_wr_en),
+      .wr_data(fifo_wr_data),
+      .rd_en  (fifo_rd_en),
+      .rd_data(fifo_rd_data),
+      .full   (fifo_full),
+      .empty  (fifo_empty)
   );
 endmodule

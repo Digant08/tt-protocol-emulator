@@ -23,6 +23,10 @@ async def reset_dut(dut, clk_div=0, sync_d=0, en=1, cycles=3):
     dut.en.value = en
     dut.clk_div.value = clk_div
     dut.sync_d.value = sync_d
+    dut.fifo_clr.value = 0
+    dut.fifo_wr_en.value = 0
+    dut.fifo_wr_data.value = 0
+    dut.fifo_rd_en.value = 0
     for _ in range(cycles):
         await RisingEdge(dut.clk)
     await FallingEdge(dut.clk)
