@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import random
 import sys
 
 import cocotb
@@ -15,10 +16,11 @@ if ROOT not in sys.path:
 from model.emulator import Emulator  # noqa: E402
 
 
-async def reset_dut(dut, clk_div=0, sync_d=0, cycles=3):
+async def reset_dut(dut, clk_div=0, sync_d=0, en=1, cycles=3):
     """Hold synchronous reset low for `cycles` clocks, then release on falling edge."""
     dut.rst_n.value = 0
     dut.clr.value = 0
+    dut.en.value = en
     dut.clk_div.value = clk_div
     dut.sync_d.value = sync_d
     for _ in range(cycles):
@@ -184,8 +186,38 @@ async def test_sync2_reset_overrides_all_ones(dut):
 
 
 @cocotb.test()
+async def test_prescaler_pause_with_en(dut):
+    """en=0 freezes cnt and forces tick=0; resuming keeps remaining clocks to next tick unchanged."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+
+    await reset_dut(dut, clk_div=7, en=1)
+    # Run 5 clocks (cnt reaches 5; 3 clocks remain until tick at clk 8).
+    for _ in range(5):
+        assert await step_cycle(dut) == 0
+
+    # Pause for 10 clocks: tick stays 0 and cnt stays frozen at 5.
+    dut.en.value = 0
+    for _ in range(10):
+        assert await step_cycle(dut) == 0
+
+    # Resume: tick occurs on the 3rd clock after resume (clocks 1,2 -> 0; clock 3 -> 1), then +8.
+    dut.en.value = 1
+    ticks = [i for i in range(1, 12) if await step_cycle(dut)]
+    assert ticks == [3, 11], f"after pause: got {ticks}, expected [3, 11]"
+
+    # After clock 11 tick, cnt == 0. Run 7 clocks -> cnt == 7 (== clk_div).
+    for _ in range(7):
+        assert await step_cycle(dut) == 0
+    dut.en.value = 0
+    for _ in range(4):
+        assert await step_cycle(dut) == 0
+    dut.en.value = 1
+    assert await step_cycle(dut) == 1
+
+
+@cocotb.test()
 async def test_model_vs_rtl_prescaler_and_sync2(dut):
-    """Drive identical clk_div + 12-bit input stream into Emulator and RTL; compare tick & sync2."""
+    """Drive identical clk_div, random en/run_en, and 12-bit input stream into Emulator and RTL."""
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
 
     e = Emulator(trace=False)
@@ -193,24 +225,21 @@ async def test_model_vs_rtl_prescaler_and_sync2(dut):
     for addr in range(64):
         assert e.load_imem(addr, 0x000F)  # nop: advances pc by 1 on every _tick()
     e.write_config(clk_div=3, ctrl=0, od_mask=0, side_cfg=0)
-    e.run_en = True
 
-    await reset_dut(dut, clk_div=3, sync_d=0)
+    await reset_dut(dut, clk_div=3, sync_d=0, en=1)
 
-    # Sequence of (new_clk_div_or_None, 12-bit input value) across 24 clocks,
-    # including lowering clk_div mid-count from 3 to 1 and raising to 2.
-    stimulus = [
-        (None, 0x001), (None, 0x002), (None, 0x004), (None, 0x008),
-        (None, 0x100), (None, 0x200), (1,    0x400), (None, 0x800),
-        (None, 0xA55), (None, 0x5AA), (None, 0xFFF), (None, 0x000),
-        (2,    0x123), (None, 0x456), (None, 0x789), (None, 0xABC),
-        (0,    0xDEF), (None, 0x0F0), (None, 0xF0F), (None, 0x000),
-    ]
+    rng = random.Random(20261208)
+    div_changes = {0: 3, 10: 1, 22: 2, 35: 0, 48: 4}
 
-    for clk_idx, (new_div, din) in enumerate(stimulus):
-        if new_div is not None:
-            e.clk_div = new_div
-            dut.clk_div.value = new_div
+    for clk_idx in range(70):
+        if clk_idx in div_changes:
+            e.clk_div = div_changes[clk_idx]
+            dut.clk_div.value = div_changes[clk_idx]
+        en_val = rng.choice([0, 1, 1])
+        din = rng.randrange(0, 1 << 12)
+
+        e.run_en = bool(en_val)
+        dut.en.value = en_val
         dut.sync_d.value = din
 
         prev_pc = e.pc

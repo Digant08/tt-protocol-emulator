@@ -11,6 +11,7 @@ module tb_unit ();
   reg         clk;
   reg         rst_n;
   reg         clr;
+  reg         en;
   reg  [15:0] clk_div;
   wire        tick;
 
@@ -21,6 +22,7 @@ module tb_unit ();
       .clk    (clk),
       .rst_n  (rst_n),
       .clr    (clr),
+      .en     (en),
       .clk_div(clk_div),
       .tick   (tick)
   );
